@@ -1,0 +1,103 @@
+We are going to create an Android app from scrath using Kotlin.
+The goal is to learn an repeat words / sentences in a foreign language.
+
+Implement it having the following features:
+* Home screen:
+  * Action menu with one entry: "Create new set"
+* Set creation screen:
+  * Top: A text input field (one liner) at the top
+  * Below: "Lanuage" -> Dropdown. Let the user choose a language from the TTS engines that are available on his device.
+  * Below: A integer input with label "Tolerance %". Default: 0
+  * Below: A switch with label "Ignore case". Default: false
+  * Below: A list of cards
+    * Each card:
+	  * First line: One liner text input field with label "Question"
+	  * Second line: One liner text input field with label "Answer"
+	* Place 10 empty cards as default. On saving discard empty ones.
+  * Add a + button at the bottom of the screen. When the user presses it, a new card will be added.
+  * Add a "Save" button at the bottom of the screen to save the set of cards to a SQLite database. But trim trailing/leading whitespaces for each question/answer first.
+* Home screen:
+  * A list of cards that contain the name of the each set and a percentace sign for that set. Write 0% into that percentage as a place holder. We will fill it later.
+  * The cards are sorted alphabetically according to the set names.
+  * Add a button somewhere (action menu?) to order either descending or ascending.
+  * When a card is pressed enter the set of questions/answers for that set.
+* Set of questions/answers:
+  * A set of GUI screens. One per entry in a set (see set creation screen) containing a question and answer each.
+  * Go through all questions of a set in random order until all are done. Do not repeat an answer.
+  * One screen looks as follows:
+    * At the 1/3: The question (potentially multi line field, wrapped, as short as possible in height)
+	  * When the user taps that question, then use the TTS engine that the user has chosen for that set to read the text aloud.
+	* Below: The answer field (potentially multi line field, wrapped, as short as possible in height)
+	* Below: A button to press ok. Alternatively, interpret as OK, then the user presses enter.
+  * After having pressed enter:
+    * Apply the following transformations on each the databse entry answer and the answer by the user:
+	  * To lower case, if "ignore case"
+	  * Trim trailing/leading whitespaces (always)
+	  * Trim trailing/leading whitespaces from the given answer by the user.
+	  * Strip all signs that are not part of [ 'a-zA-Z0-9]. That is: We are only interested in characters, numbers, whitespaces and single quotes "'".
+	* Compare what the user has entered with the answer according to the database.  
+	  * If the tolerance (see aboe) is 0, then do a 1:1 comparison of the answers (by user and from db).
+	  * If the tolerance (see above) is not 0, then:
+	    * Apply a levenstein distance calculation.
+		* If the distance is larger than `originalAnswer.length() * tolerance / 100`, this is considered a wrong answer.
+	  * When the answer is wrong:
+	    * Show a modal. At the top: The question. Below: the right answer. Below: A button with "OK :-)". Instead of :-) place a real smiley icon.
+		* Remember that this answer was wrong. Only in RAM, not into the database.
+		* In the background, show a slight red color.
+	  * When the answer is right, add a greenish background for a short time and continue to the next question/answer.
+	  * For handling that transition after right/wrong answers, have a look at the source code in C:\Users\Daniel\_\git\1x1-android-app
+  * After the set is complete, analyse which answers have been wrong. Our goal is to bring these answers more often in the second set that follows immediately afterwards.
+    * The second set will be of the same length. But wrong ansers will appear 3 times. Other answers that have been right will be forced out randomly.
+	  See the source code in C:\Users\Daniel\_\git\1x1-android-app to see how this algorithm should work.
+* On the home screen, within the card of each set, add trophies as is done in C:\Users\Daniel\_\git\1x1-android-app.
+* Also implement a timer with the same logic as in C:\Users\Daniel\_\git\1x1-android-app.
+
+
+-------------------------
+* In creation of a set,
+  * Add a new configuration switch that triggers the removal of all charcters excep [ 'a-zA-Z0-9]. Give it an appropriate label. Default is true.
+    * Do that stripping of non character/number signs in question/answer comparison only when the configuration is true.
+  * Add a new configuration switch with label "Question <-> Answer". Default is false. If true, the app will show the answer and the user has to give the question. In that case, of course, the app will compare the question in the set by the question given by the user.
+* When long-pression a set in on the home screen, enter the "Set creation screen" but load all data from the database for that set. The use can adjust and save.
+* Implement the endless loop after the user has given a wrong answer (wrong question) that is implemented in C:\Users\Daniel\_\git\1x1-android-app. That is, when the answer was wrong, ask again in a modal. If it is still wrong, show the right result and ask for it again.
+
+
+-------------------------
+* In the set creation screen...
+  * In the set creation screen, any error message when trying to save a set should be display at the bottom of the screen, right above the "+ Add card" and "Save" button.
+  * Change the "Language" label to "Question language"
+  * Add a new drop down "Answer language" -> When reading the answer in a question/answer combination, use this TTS.
+  * When being in an input field in the set creation screen, and the user presses the enter button on the keyboard, go to the next text input field. When the user is in a question field, go to the answer field of the same card, if in a answer field, go to the question field of the next card. When there is no next card, create a new one and go into the question field of that new card.
+  * Add a delete (trash) button at the top right of the "set creation screen" (when in edit mode). Ask for user confirmation. Primary choice: "Keep it", secondary choice: "Delete entire set <trash symbol>"
+* In a question/answer, "tap to listen" does not have an effect. I cannot hear anything.
+* In a set of questions/answers, write the name of the set top centered: It is currently top left aligned.
+* In the prompt asking whether the user really wants to leave the set
+  * Add the "door" (escape) symbol.
+  * Add a book symbol right to "Continue", that is, delete "practising".
+* Remove all database migrations. I will delete and reinstall the app.
+
+
+-------------------------
+* Replace "My learning sets" with an empty string "". We don't need a title.
+* Remove that 0% on the set card. We don't need it. We have the trophies.
+* By the way, the Speech Synthesis did not work because I have chosen a engine that I haven't available on the device. So, everything is fine.
+* Don't use this kind of colorful icons for trash, door, book. Just monochromatic simple icons.
+
+* App crashes on Xiaomi Redmi K20:
+2026-09-02 15:36:35.035  6076-6076  ashmem                  com.danielhoop.cardlearning          E  Pinning is deprecated since Android Q. Please use trim or other methods.
+2026-09-02 15:36:35.921  6076-6076  ImeTracker              com.danielhoop.cardlearning          I  com.danielhoop.cardlearning:1d0b9a70: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+2026-09-02 15:36:37.323  6076-6104  TextToSpeech            com.danielhoop.cardlearning          I  Connected to TTS engine
+2026-09-02 15:36:37.539  6076-6137  TextToSpeech            com.danielhoop.cardlearning          I  Setting up the connection to TTS engine...
+2026-09-02 15:36:37.545  6076-6076  TextToSpeech            com.danielhoop.cardlearning          I  Sucessfully bound to com.google.android.tts
+2026-09-02 15:36:37.546  6076-6104  TextToSpeech            com.danielhoop.cardlearning          I  Disconnected from TTS engine
+2026-09-02 15:36:38.087  6076-6104  TextToSpeech            com.danielhoop.cardlearning          I  Connected to TTS engine
+2026-09-02 15:36:38.284  6076-6137  TextToSpeech            com.danielhoop.cardlearning          I  Setting up the connection to TTS engine...
+2026-09-02 15:36:38.413  6076-6104  TextToSpeech            com.danielhoop.cardlearning          I  Disconnected from TTS engine
+2026-09-02 15:36:40.672  6076-6143  ProfileInstaller        com.danielhoop.cardlearning          D  Installing profile for com.danielhoop.cardlearning
+2026-09-02 15:37:18.271   758-870   InputDispatcher         system_server                        E  channel '5c5bb96 com.danielhoop.cardlearning/com.danielhoop.cardlearning.MainActivity' ~ Channel is unrecoverably broken and will be disposed!
+
+
+-------------------------
+* Remove the question/answer cards 2 to 10 that are there when creating a new set. Now that we have that mechanism in place that creates new question/answer cards on the fly, we don't need them anymore.
+* At the top right corner of a question/answer card, add a trash symbol to delete a question/answer card from the database. Add a confirmation modal with primary choice to keep it.
+* Here is the stack trace from the crashed app...
