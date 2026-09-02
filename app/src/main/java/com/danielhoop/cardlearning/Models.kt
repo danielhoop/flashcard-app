@@ -17,6 +17,7 @@ data class LearningSet(
     val ignoreCase: Boolean,
     val stripNonAlphanumeric: Boolean,
     val swapQuestionAndAnswer: Boolean,
+    val showCorrectResult: Boolean,
     val cards: List<LearningCard>,
     val lastErrorCount: Int?,
 )

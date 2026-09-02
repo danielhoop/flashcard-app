@@ -1,11 +1,25 @@
 package com.danielhoop.cardlearning
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -47,6 +61,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -67,13 +82,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -84,6 +104,24 @@ import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Star
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -112,7 +150,35 @@ class MainActivity : ComponentActivity() {
                     onSurface = Ink,
                 ),
             ) {
-                CardLearningApp(model = model, onSpeak = speech::speak)
+                val exportFileLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.CreateDocument("application/octet-stream"),
+                ) { uri ->
+                    if (uri == null) {
+                        model.cancelExport()
+                    } else {
+                        model.writeExport(uri, contentResolver)
+                    }
+                }
+                val importFileLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocument(),
+                ) { uri ->
+                    if (uri != null) {
+                        val json = contentResolver.openInputStream(uri)?.use { input ->
+                            input.readBytes().toString(Charsets.UTF_8)
+                        }.orEmpty()
+                        model.importJson(json)
+                    }
+                }
+                CardLearningApp(
+                    model = model,
+                    onSpeak = speech::speak,
+                    onExportFile = { filename -> exportFileLauncher.launch(filename) },
+                    onImportFile = {
+                        importFileLauncher.launch(
+                            arrayOf("application/octet-stream", "application/json", "text/plain", "*/*"),
+                        )
+                    },
+                )
             }
         }
     }
@@ -132,11 +198,13 @@ class MainActivity : ComponentActivity() {
 private fun CardLearningApp(
     model: AppViewModel,
     onSpeak: (String, String, String) -> Unit,
+    onExportFile: (String) -> Unit,
+    onImportFile: () -> Unit,
 ) {
     BackHandler(enabled = model.screen != AppScreen.HOME) { model.requestBack() }
     when (model.screen) {
         AppScreen.HOME -> HomeScreen(model)
-        AppScreen.CREATE_SET -> CreateSetScreen(model)
+        AppScreen.CREATE_SET -> CreateSetScreen(model, onExportFile, onImportFile)
         AppScreen.PRACTICE -> PracticeScreen(model, onSpeak)
         AppScreen.RESULTS -> ResultsScreen(model)
     }
@@ -275,8 +343,14 @@ private fun LearningSetCard(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CreateSetScreen(model: AppViewModel) {
+private fun CreateSetScreen(
+    model: AppViewModel,
+    onExportFile: (String) -> Unit,
+    onImportFile: () -> Unit,
+) {
     var showDeleteConfirmation by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
+    var showQrCode by remember { mutableStateOf(false) }
     var draftPendingDelete by remember { mutableStateOf<CardDraft?>(null) }
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
@@ -303,8 +377,18 @@ private fun CreateSetScreen(model: AppViewModel) {
                 model::requestBack,
                 actions = {
                     if (model.editingSetId != null) {
+                        TextButton(onClick = model::prepareExport) {
+                            ShareIcon()
+                        }
                         TextButton(onClick = { showDeleteConfirmation = true }) {
                             TrashIcon()
+                        }
+                    } else {
+                        TextButton(onClick = { showQrScanner = true }) {
+                            Icon(Icons.Default.QrCode2, contentDescription = "Scan QR code")
+                        }
+                        TextButton(onClick = onImportFile) {
+                            DownloadIcon()
                         }
                     }
                 },
@@ -388,6 +472,32 @@ private fun CreateSetScreen(model: AppViewModel) {
                         options = model.availableLanguages,
                         onSelect = model::chooseAnswerLanguage,
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Ignore case", fontSize = 17.sp)
+                        Switch(checked = model.ignoreCase, onCheckedChange = model::updateIgnoreCase)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Ignore punctuation and symbols", fontSize = 17.sp)
+                            Text(
+                                "Keeps letters, numbers, spaces and apostrophes",
+                                fontSize = 13.sp,
+                                color = Color.DarkGray,
+                            )
+                        }
+                        Switch(
+                            checked = model.stripNonAlphanumeric,
+                            onCheckedChange = model::updateStripNonAlphanumeric,
+                        )
+                    }
                     OutlinedTextField(
                         value = model.toleranceText,
                         onValueChange = model::updateTolerance,
@@ -413,25 +523,10 @@ private fun CreateSetScreen(model: AppViewModel) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text("Ignore case", fontSize = 17.sp)
-                        Switch(checked = model.ignoreCase, onCheckedChange = model::updateIgnoreCase)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Ignore punctuation and symbols", fontSize = 17.sp)
-                            Text(
-                                "Keeps letters, numbers, spaces and apostrophes",
-                                fontSize = 13.sp,
-                                color = Color.DarkGray,
-                            )
-                        }
+                        Text("Show correct result in case of difference", fontSize = 17.sp)
                         Switch(
-                            checked = model.stripNonAlphanumeric,
-                            onCheckedChange = model::updateStripNonAlphanumeric,
+                            checked = model.showCorrectResult,
+                            onCheckedChange = model::updateShowCorrectResult,
                         )
                     }
                     Row(
@@ -575,6 +670,82 @@ private fun CreateSetScreen(model: AppViewModel) {
             },
         )
     }
+
+    if (model.showExportFilenameDialog) {
+        AlertDialog(
+            onDismissRequest = model::cancelExport,
+            containerColor = PageColor,
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Export learning set")
+                    TextButton(onClick = { showQrCode = true }) {
+                        Icon(Icons.Default.QrCode2, contentDescription = "Show QR code")
+                    }
+                }
+            },
+            text = {
+                OutlinedTextField(
+                    value = model.exportFilename,
+                    onValueChange = model::updateExportFilename,
+                    label = { Text("Filename") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        model.confirmExportFilename()?.let(onExportFile)
+                    },
+                ) { Text("Next") }
+            },
+            dismissButton = { TextButton(onClick = model::cancelExport) { Text("Cancel") } },
+        )
+    }
+
+    if (showQrCode) {
+        model.exportJsonForQr?.let { json ->
+            QrCodeDialog(json = json, onDismissRequest = { showQrCode = false })
+        } ?: run { showQrCode = false }
+    }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            onDismiss = { showQrScanner = false },
+            onCodeRecognized = { payload ->
+                showQrScanner = false
+                model.importJson(payload, invalidMessage = "Could not recognise QR code.")
+            },
+        )
+    }
+
+    if (model.showLeaveCreationConfirmation) {
+        AlertDialog(
+            onDismissRequest = model::continueEditingCreation,
+            containerColor = PageColor,
+            title = { Text("Leave without saving?") },
+            text = { Text("Your changes will be lost.") },
+            confirmButton = {
+                Button(onClick = model::continueEditingCreation) {
+                    Text("Keep editing")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = model::confirmLeaveCreation) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Leave without saving")
+                        DoorIcon()
+                    }
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -698,23 +869,35 @@ private fun PracticeScreen(
                             onSpeak(promptEngine, promptLanguageTag, prompt)
                         },
                     shape = RoundedCornerShape(18.dp),
-                    color = Color.White.copy(alpha = 0.8f),
+                    color = backgroundColor,
                     shadowElevation = 1.dp,
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text("Tap to listen 🔊", color = Color.DarkGray, fontSize = 13.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            prompt,
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Center,
-                            fontSize = 28.sp,
-                            lineHeight = 35.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                prompt,
+                                modifier = Modifier.weight(1f).clickable {
+                                    onSpeak(promptEngine, promptLanguageTag, prompt)
+                                },
+                                textAlign = TextAlign.Center,
+                                fontSize = 25.sp,
+                                lineHeight = 32.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = "Listen to prompt",
+                                modifier = Modifier.clickable {
+                                    onSpeak(promptEngine, promptLanguageTag, prompt)
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -738,11 +921,16 @@ private fun PracticeScreen(
             onContinue = model::continuePractice,
             onLeave = model::confirmLeavePractice,
         )
+        model.correctResultCard != null -> CorrectResultDialog(
+            expectedResponse = expectedResponse,
+            onAcknowledge = model::acknowledgeCorrectResult,
+        )
         model.wrongDialogCard != null -> WrongAnswerDialog(
             prompt = prompt,
             expectedResponse = expectedResponse,
             responseLabel = responseLabel,
-            onSpeak = { onSpeak(responseEngine, responseLanguageTag, expectedResponse) },
+            onSpeakPrompt = { onSpeak(promptEngine, promptLanguageTag, prompt) },
+            onSpeakResponse = { onSpeak(responseEngine, responseLanguageTag, expectedResponse) },
             onAcknowledge = model::acknowledgeWrongAnswer,
         )
         model.isRetrying -> RetryAnswerDialog(
@@ -752,6 +940,7 @@ private fun PracticeScreen(
             enabled = model.feedback == AnswerFeedback.NONE,
             onTextChanged = model::onAnswerTextChanged,
             onSubmit = model::submitAnswer,
+            onDismiss = model::requestLeaveFromRetry,
         )
     }
 }
@@ -802,34 +991,58 @@ private fun WrongAnswerDialog(
     prompt: String,
     expectedResponse: String,
     responseLabel: String,
-    onSpeak: () -> Unit,
+    onSpeakPrompt: () -> Unit,
+    onSpeakResponse: () -> Unit,
     onAcknowledge: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = {},
         containerColor = PageColor,
         title = {
-            Text(
-                prompt,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center,
-                fontWeight = FontWeight.Bold,
-            )
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    prompt,
+                    modifier = Modifier.weight(1f).clickable(onClick = onSpeakPrompt),
+                    textAlign = TextAlign.Center,
+                    fontWeight = FontWeight.Bold,
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = "Listen to prompt",
+                    modifier = Modifier.clickable(onClick = onSpeakPrompt),
+                )
+            }
         },
         text = {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Correct ${responseLabel.lowercase()}", color = Color.DarkGray)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    expectedResponse,
-                    modifier = Modifier.fillMaxWidth().clickable(onClick = onSpeak),
-                    textAlign = TextAlign.Center,
-                    fontSize = 25.sp,
-                    lineHeight = 32.sp,
-                    fontWeight = FontWeight.SemiBold,
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = "Correct ${responseLabel.lowercase()}",
+                    tint = Color.DarkGray,
+                    modifier = Modifier.size(28.dp),
                 )
-                Spacer(Modifier.height(6.dp))
-                Text("Tap the correct response to listen 🔊", color = Color.DarkGray, fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        expectedResponse,
+                        modifier = Modifier.weight(1f).clickable(onClick = onSpeakResponse),
+                        textAlign = TextAlign.Center,
+                        fontSize = 25.sp,
+                        lineHeight = 32.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = "Listen to correct response",
+                        modifier = Modifier.clickable(onClick = onSpeakResponse),
+                    )
+                }
             }
         },
         confirmButton = {
@@ -848,9 +1061,10 @@ private fun RetryAnswerDialog(
     enabled: Boolean,
     onTextChanged: (Boolean) -> Unit,
     onSubmit: (String) -> Unit,
+    onDismiss: () -> Unit,
 ) {
     AlertDialog(
-        onDismissRequest = {},
+        onDismissRequest = onDismiss,
         containerColor = PageColor,
         title = {
             Text(
@@ -870,6 +1084,49 @@ private fun RetryAnswerDialog(
             )
         },
         confirmButton = {},
+    )
+}
+
+@Composable
+private fun CorrectResultDialog(
+    expectedResponse: String,
+    onAcknowledge: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = {},
+        containerColor = PageColor,
+        title = {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.Star,
+                    contentDescription = "Correct result",
+                    tint = Color(0xFFFFC107),
+                    modifier = Modifier.size(52.dp),
+                )
+            }
+        },
+        text = {
+            Text(
+                expectedResponse,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+                fontSize = 25.sp,
+                lineHeight = 32.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        confirmButton = {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Button(onClick = onAcknowledge) {
+                    Text("OK ")
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = "Confirm",
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        },
     )
 }
 
@@ -909,21 +1166,20 @@ private fun LeavePracticeDialog(onContinue: () -> Unit, onLeave: () -> Unit) {
 private fun TimeUpDialog(onAcknowledge: () -> Unit) {
     AlertDialog(
         onDismissRequest = {},
-        containerColor = PageColor,
+        containerColor = Color(0xFFD4D4D4),
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("⏱", fontSize = 52.sp)
-                Spacer(Modifier.height(12.dp))
-                Text("Time is up!", fontSize = 25.sp, fontWeight = FontWeight.Bold)
-                Text("Great practice session 🎉", color = Color.DarkGray)
+                Text("⏱", fontSize = 54.sp, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(20.dp))
+                Text("🥳", fontSize = 72.sp, textAlign = TextAlign.Center)
             }
         },
         confirmButton = {
             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Button(onClick = onAcknowledge) { Text("Yay! 😊") }
+                Button(onClick = onAcknowledge) { Text("Yay! 😊", fontSize = 20.sp) }
             }
         },
     )
@@ -1055,6 +1311,234 @@ private fun TimerHistoryDialog(model: AppViewModel, onDismiss: () -> Unit) {
     )
 }
 
+private fun generateQrBitmap(content: String, size: Int = 800): Bitmap? = runCatching {
+    val hints = mapOf(
+        EncodeHintType.CHARACTER_SET to "UTF-8",
+        EncodeHintType.MARGIN to 1,
+    )
+    val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, size, size, hints)
+    Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { bitmap ->
+        for (x in 0 until size) {
+            for (y in 0 until size) {
+                bitmap.setPixel(
+                    x,
+                    y,
+                    if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE,
+                )
+            }
+        }
+    }
+}.onFailure { error ->
+    Log.e("CardLearningQr", "Failed to generate QR code", error)
+}.getOrNull()
+
+@Composable
+private fun QrCodeDialog(json: String, onDismissRequest: () -> Unit) {
+    val bitmap = remember(json) { generateQrBitmap(json) }
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        containerColor = PageColor,
+        title = { Text("QR code") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (bitmap == null) {
+                    Text(
+                        "This set is too large to encode in a QR code.",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else {
+                    androidx.compose.foundation.Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = "Learning set QR code",
+                        modifier = Modifier.size(300.dp),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Button(onClick = onDismissRequest) { Text("Close") }
+            }
+        },
+    )
+}
+
+@Composable
+private fun QrScannerDialog(
+    onDismiss: () -> Unit,
+    onCodeRecognized: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA,
+            ) == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted -> hasCameraPermission = granted }
+    LaunchedEffect(Unit) {
+        if (!hasCameraPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
+    }
+
+    if (!hasCameraPermission) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            containerColor = PageColor,
+            title = { Text("Camera permission required") },
+            text = { Text("Allow camera access to scan a learning-set QR code.") },
+            confirmButton = {
+                Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
+                    Text("Allow camera")
+                }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        )
+        return
+    }
+
+    val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
+    val scanEnabled = remember { AtomicBoolean(true) }
+    DisposableEffect(Unit) {
+        onDispose { cameraExecutor.shutdown() }
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                AndroidView(
+                    factory = { viewContext ->
+                        val previewView = PreviewView(viewContext)
+                        previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
+                        val providerFuture = ProcessCameraProvider.getInstance(viewContext)
+                        providerFuture.addListener({
+                            runCatching {
+                                val provider = providerFuture.get()
+                                val preview = Preview.Builder().build().also {
+                                    it.surfaceProvider = previewView.surfaceProvider
+                                }
+                                val analysis = ImageAnalysis.Builder()
+                                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                    .build()
+                                val reader = MultiFormatReader()
+                                analysis.setAnalyzer(cameraExecutor) { imageProxy ->
+                                    try {
+                                        val result = decodeQrFromImage(imageProxy, reader)
+                                        if (result != null && scanEnabled.compareAndSet(true, false)) {
+                                            Handler(Looper.getMainLooper()).post {
+                                                onCodeRecognized(result)
+                                            }
+                                        }
+                                    } finally {
+                                        imageProxy.close()
+                                    }
+                                }
+                                provider.unbindAll()
+                                provider.bindToLifecycle(
+                                    lifecycleOwner,
+                                    CameraSelector.DEFAULT_BACK_CAMERA,
+                                    preview,
+                                    analysis,
+                                )
+                            }.onFailure { error ->
+                                Log.e("CardLearningQr", "Could not bind camera", error)
+                            }
+                        }, ContextCompat.getMainExecutor(viewContext))
+                        previewView
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
+                ) { Text("Close", color = Color.White) }
+                Text(
+                    "Point the camera at a learning-set QR code",
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(24.dp),
+                    color = Color.White,
+                )
+            }
+        }
+    }
+}
+
+@androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
+private fun decodeQrFromImage(imageProxy: ImageProxy, reader: MultiFormatReader): String? {
+    val image = imageProxy.image ?: return null
+    val plane = image.planes.firstOrNull() ?: return null
+    val width = image.width
+    val height = image.height
+    val buffer = plane.buffer.duplicate()
+    val bufferStart = buffer.position()
+    val luminance = ByteArray(width * height)
+    for (y in 0 until height) {
+        for (x in 0 until width) {
+            val index = bufferStart + y * plane.rowStride + x * plane.pixelStride
+            luminance[y * width + x] = if (index < buffer.limit()) buffer.get(index) else 0
+        }
+    }
+
+    data class LuminanceFrame(val bytes: ByteArray, val width: Int, val height: Int)
+
+    fun rotateClockwise(frame: LuminanceFrame, quarterTurns: Int): LuminanceFrame {
+        val turns = quarterTurns.mod(4)
+        if (turns == 0) return frame
+        var current = frame
+        repeat(turns) {
+            val rotated = ByteArray(current.width * current.height)
+            val rotatedWidth = current.height
+            for (y in 0 until current.height) {
+                for (x in 0 until current.width) {
+                    val rotatedX = current.height - 1 - y
+                    val rotatedY = x
+                    rotated[rotatedY * rotatedWidth + rotatedX] = current.bytes[y * current.width + x]
+                }
+            }
+            current = LuminanceFrame(rotated, rotatedWidth, current.width)
+        }
+        return current
+    }
+
+    fun decode(frame: LuminanceFrame): String? {
+        val source = PlanarYUVLuminanceSource(
+            frame.bytes,
+            frame.width,
+            frame.height,
+            0,
+            0,
+            frame.width,
+            frame.height,
+            false,
+        )
+        return try {
+            reader.decode(BinaryBitmap(HybridBinarizer(source))).text
+        } catch (_: Exception) {
+            null
+        } finally {
+            reader.reset()
+        }
+    }
+
+    val frame = LuminanceFrame(luminance, width, height)
+    val requestedTurns = (imageProxy.imageInfo.rotationDegrees / 90).mod(4)
+    // CameraX reports clockwise correction degrees. Try that orientation first, then
+    // the remaining orientations so devices with unusual sensor rotations still work.
+    val turnsToTry = listOf(requestedTurns, 0, 1, 2, 3).distinct()
+    for (turns in turnsToTry) {
+        decode(rotateClockwise(frame, turns))?.let { return it }
+    }
+    return null
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AppTopBar(
@@ -1070,6 +1554,67 @@ private fun AppTopBar(
         actions = actions,
         colors = TopAppBarDefaults.topAppBarColors(containerColor = color),
     )
+}
+
+@Composable
+private fun ShareIcon(modifier: Modifier = Modifier) {
+    val color = LocalContentColor.current
+    Canvas(modifier.size(20.dp)) {
+        val stroke = 1.7.dp.toPx()
+        val top = androidx.compose.ui.geometry.Offset(14.dp.toPx(), 4.dp.toPx())
+        val left = androidx.compose.ui.geometry.Offset(5.dp.toPx(), 10.dp.toPx())
+        val bottom = androidx.compose.ui.geometry.Offset(14.dp.toPx(), 16.dp.toPx())
+        drawLine(color, left, top, stroke)
+        drawLine(color, left, bottom, stroke)
+        drawCircle(color, 2.2.dp.toPx(), left)
+        drawCircle(color, 2.2.dp.toPx(), top)
+        drawCircle(color, 2.2.dp.toPx(), bottom)
+    }
+}
+
+@Composable
+private fun DownloadIcon(modifier: Modifier = Modifier) {
+    val color = LocalContentColor.current
+    Canvas(modifier.size(20.dp)) {
+        val stroke = 1.7.dp.toPx()
+        val centerX = 10.dp.toPx()
+        drawLine(
+            color,
+            androidx.compose.ui.geometry.Offset(centerX, 2.dp.toPx()),
+            androidx.compose.ui.geometry.Offset(centerX, 12.dp.toPx()),
+            stroke,
+        )
+        drawLine(
+            color,
+            androidx.compose.ui.geometry.Offset(6.dp.toPx(), 9.dp.toPx()),
+            androidx.compose.ui.geometry.Offset(centerX, 13.dp.toPx()),
+            stroke,
+        )
+        drawLine(
+            color,
+            androidx.compose.ui.geometry.Offset(14.dp.toPx(), 9.dp.toPx()),
+            androidx.compose.ui.geometry.Offset(centerX, 13.dp.toPx()),
+            stroke,
+        )
+        drawLine(
+            color,
+            androidx.compose.ui.geometry.Offset(3.dp.toPx(), 16.dp.toPx()),
+            androidx.compose.ui.geometry.Offset(17.dp.toPx(), 16.dp.toPx()),
+            stroke,
+        )
+        drawLine(
+            color,
+            androidx.compose.ui.geometry.Offset(3.dp.toPx(), 16.dp.toPx()),
+            androidx.compose.ui.geometry.Offset(3.dp.toPx(), 13.dp.toPx()),
+            stroke,
+        )
+        drawLine(
+            color,
+            androidx.compose.ui.geometry.Offset(17.dp.toPx(), 16.dp.toPx()),
+            androidx.compose.ui.geometry.Offset(17.dp.toPx(), 13.dp.toPx()),
+            stroke,
+        )
+    }
 }
 
 @Composable

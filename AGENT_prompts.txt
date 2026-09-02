@@ -101,3 +101,55 @@ Implement it having the following features:
 * Remove the question/answer cards 2 to 10 that are there when creating a new set. Now that we have that mechanism in place that creates new question/answer cards on the fly, we don't need them anymore.
 * At the top right corner of a question/answer card, add a trash symbol to delete a question/answer card from the database. Add a confirmation modal with primary choice to keep it.
 * Here is the stack trace from the crashed app...
+
+
+-------------------------
+* In the "Edit learning set", left to the trash button, add another button (the share icon button).
+  * When the user presses it, save all entries in that screen to the database first, then load them once again and save them into a JSON string without any pretty formatting. Except for the engines do not save them into the JSON.
+  * Ask the user for the filename in a modal. Buttons: Cancel  & Next (primary)
+  * Ask the user for permission to access the file system and let the user choose the directory to save the file.
+  * Then write the JSON into that file. Be sure that the files ends with ".cl" suffix.
+* In the "Create learning set" screen
+  * In the top right corner, add a download symbol like:
+   |
+|  |  |
+| \ / |
+-------
+
+  * Allow the user to pick a file from the file system. If necessary, ask for permission file system permission.
+  * Perform the import. Fill the missing engine information with the default engine as you do it already in the "Create learning set" screen.
+  * After importing, show the content and allow the user change config/questions/answers and to save as he would be usually able to do it when creating a new set.
+
+
+
+-------------------------
+* Remove that text "the .cl suffix will be added automatically".
+* Add a QR code export and QR code import possibility.
+  * In the "Export learning set" modal, add a QR icon at the top right corner. When the user presses it, the app will show the JSON encoded into a QR code on the screen.
+  * In the "Create learning set" screen, left to the download button in the top right corner, add a QR code icon. When pressed, ask for permission to use the camera. Search for QR codes and import once a QR code is recognised. When it is another QR code that does not have our expected JSON encoded, display: "Could not recognise QR code."
+  * I have used QR Code export/import in C:\Users\Daniel\_\git\BasicAudioPlayer. You can have a look there if it helps you.
+  * When being in the card creation or card edit screen, ask for user confirmation when the user has changed something but wants to leave the screen without saving.
+
+
+-----
+When I open the QR code reader (camera) the app crashes. I was working in portrait mode.
+Stacktrace...
+
+
+-----
+* In the set creation screen, move the tolerance input field below the "ignore punctuation..." switch.
+* Add an addional switch. Under the tolerance input. It says "Show correct result in case of dfference"
+  * If enabled, when the user has not given the 100% correct result, that is, if tolerance is enabled and a levistein distance larger than 0 was calculated...
+    Open a modal with a star icon at the top center (colored, not mono chromatic). Below, add the 100% correct text as from the database. Below a centered button with Text "OK <checkmark>" with "<checkmark>" being an icon.
+* If the user is caught in a endless loop where the app asks for the right answer because the answer was wrong, allow the user to close the modal by clicking aside. But when the user does that, initiiate the closure of the complete set, that is, open the existing confirmation prompt to close the set.
+* In that modal where the app shows the correct pair of question/answer (when the input of the user was not correct)...
+  * Instead of "Correct answer" place a "arrow down" icon.
+  * Remove the "Tap the correct response to listen" text. Instead, place the speaker symbol on the same line as the correct answer. Place a space and then, directly to the right to that text place the icon.
+  * Do the same for the text at the top (displaying the question/answer, depending on the setting... usually the question). Next to that text place also a speaker symbol. When the user clicks that text, activate the corresponding speech engine
+
+
+-----
+* Remove the "tap to listen" text and format this the same way with the same speaker symbol/icon (VolumeUp icon) as in the modal that shows the correct answer in case of an error.
+-----
+* Remove that white background from the question that you just reformatted. It should be the same background as the card behind it.
+-----

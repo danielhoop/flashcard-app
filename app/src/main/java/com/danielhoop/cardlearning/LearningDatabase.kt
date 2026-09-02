@@ -22,6 +22,7 @@ class LearningDatabase(context: Context) :
                 ignore_case INTEGER NOT NULL,
                 strip_non_alphanumeric INTEGER NOT NULL DEFAULT 1,
                 swap_question_answer INTEGER NOT NULL DEFAULT 0,
+                show_correct_result INTEGER NOT NULL DEFAULT 0,
                 last_error_count INTEGER
             )
             """.trimIndent(),
@@ -64,7 +65,13 @@ class LearningDatabase(context: Context) :
         database.setForeignKeyConstraintsEnabled(true)
     }
 
-    override fun onUpgrade(database: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(database: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            database.execSQL(
+                "ALTER TABLE learning_set ADD COLUMN show_correct_result INTEGER NOT NULL DEFAULT 0",
+            )
+        }
+    }
 
     fun loadSets(): List<LearningSet> {
         val cardsBySet = loadAllCards().groupBy { it.first }
@@ -74,7 +81,7 @@ class LearningDatabase(context: Context) :
                 "id", "name", "question_language_tag", "question_tts_engine",
                 "answer_language_tag", "answer_tts_engine", "tolerance_percent",
                 "ignore_case", "strip_non_alphanumeric", "swap_question_answer",
-                "last_error_count",
+                "show_correct_result", "last_error_count",
             ),
             null,
             null,
@@ -114,6 +121,9 @@ class LearningDatabase(context: Context) :
                             swapQuestionAndAnswer = cursor.getInt(
                                 cursor.getColumnIndexOrThrow("swap_question_answer"),
                             ) != 0,
+                            showCorrectResult = cursor.getInt(
+                                cursor.getColumnIndexOrThrow("show_correct_result"),
+                            ) != 0,
                             cards = cardsBySet[id].orEmpty().map { it.second },
                             lastErrorCount = if (cursor.isNull(errorColumn)) {
                                 null
@@ -136,6 +146,7 @@ class LearningDatabase(context: Context) :
         ignoreCase: Boolean,
         stripNonAlphanumeric: Boolean,
         swapQuestionAndAnswer: Boolean,
+        showCorrectResult: Boolean,
         cards: List<Pair<String, String>>,
     ) {
         val database = writableDatabase
@@ -151,6 +162,7 @@ class LearningDatabase(context: Context) :
                 put("ignore_case", ignoreCase)
                 put("strip_non_alphanumeric", stripNonAlphanumeric)
                 put("swap_question_answer", swapQuestionAndAnswer)
+                put("show_correct_result", showCorrectResult)
             }
             val savedSetId = if (setId == null) {
                 database.insertOrThrow("learning_set", null, setValues)
@@ -277,7 +289,7 @@ class LearningDatabase(context: Context) :
 
     private companion object {
         const val DATABASE_NAME = "card_learning.db"
-        const val DATABASE_VERSION = 1
+        const val DATABASE_VERSION = 2
         const val TIMER_ROW_ID = 1
     }
 }

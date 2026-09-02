@@ -1,6 +1,8 @@
 package com.danielhoop.cardlearning
 
 import android.app.Application
+import android.content.ContentResolver
+import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -13,6 +15,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.json.JSONArray
 import java.util.Locale
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -51,6 +55,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var swapQuestionAndAnswer by mutableStateOf(false)
         private set
+    var showCorrectResult by mutableStateOf(false)
+        private set
     var cardDrafts by mutableStateOf(defaultDrafts())
         private set
     var creationError by mutableStateOf<String?>(null)
@@ -59,6 +65,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var editingSetId by mutableStateOf<Long?>(null)
         private set
+    var showExportFilenameDialog by mutableStateOf(false)
+        private set
+    var exportFilename by mutableStateOf("")
+        private set
+    private var exportJson: String? = null
+    val exportJsonForQr: String?
+        get() = exportJson
 
     var activeSet by mutableStateOf<LearningSet?>(null)
         private set
@@ -74,11 +87,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var wrongDialogCard by mutableStateOf<LearningCard?>(null)
         private set
+    var correctResultCard by mutableStateOf<LearningCard?>(null)
+        private set
     var answerSequence by mutableIntStateOf(0)
         private set
     var isRetrying by mutableStateOf(false)
         private set
     var showLeaveConfirmation by mutableStateOf(false)
+        private set
+    var showLeaveCreationConfirmation by mutableStateOf(false)
+        private set
+    var creationDirty by mutableStateOf(false)
         private set
 
     var timerMinutes by mutableIntStateOf(30)
@@ -163,6 +182,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openCreateSet() {
         editingSetId = null
+        creationDirty = false
+        showLeaveCreationConfirmation = false
+        exportJson = null
+        showExportFilenameDialog = false
         setName = ""
         val defaultLanguage = availableLanguages.firstOrNull {
             it.languageTag == Locale.getDefault().toLanguageTag()
@@ -173,6 +196,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         ignoreCase = false
         stripNonAlphanumeric = true
         swapQuestionAndAnswer = false
+        showCorrectResult = false
         nextDraftKey = 1L
         cardDrafts = defaultDrafts()
         creationError = null
@@ -181,6 +205,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openEditSet(set: LearningSet) {
         editingSetId = set.id
+        creationDirty = false
+        showLeaveCreationConfirmation = false
         setName = set.name
         selectedQuestionLanguage = findOrAddLanguage(
             enginePackage = set.questionTtsEngine,
@@ -194,6 +220,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         ignoreCase = set.ignoreCase
         stripNonAlphanumeric = set.stripNonAlphanumeric
         swapQuestionAndAnswer = set.swapQuestionAndAnswer
+        showCorrectResult = set.showCorrectResult
         val loadedDrafts = set.cards.mapIndexed { index, card ->
             CardDraft(key = index.toLong(), question = card.question, answer = card.answer)
         }
@@ -205,56 +232,81 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateSetName(value: String) {
         setName = value
+        markCreationDirty()
         creationError = null
     }
 
     fun chooseQuestionLanguage(value: LanguageOption) {
         selectedQuestionLanguage = value
+        markCreationDirty()
     }
 
     fun chooseAnswerLanguage(value: LanguageOption) {
         selectedAnswerLanguage = value
+        markCreationDirty()
     }
 
     fun updateTolerance(value: String) {
         if (value.all(Char::isDigit)) toleranceText = value
+        markCreationDirty()
         creationError = null
     }
 
     fun updateIgnoreCase(value: Boolean) {
         ignoreCase = value
+        markCreationDirty()
     }
 
     fun updateStripNonAlphanumeric(value: Boolean) {
         stripNonAlphanumeric = value
+        markCreationDirty()
     }
 
     fun updateSwapQuestionAndAnswer(value: Boolean) {
         swapQuestionAndAnswer = value
+        markCreationDirty()
+    }
+
+    fun updateShowCorrectResult(value: Boolean) {
+        showCorrectResult = value
+        markCreationDirty()
     }
 
     fun updateQuestion(key: Long, value: String) {
         cardDrafts = cardDrafts.map { if (it.key == key) it.copy(question = value) else it }
+        markCreationDirty()
         creationError = null
     }
 
     fun updateAnswer(key: Long, value: String) {
         cardDrafts = cardDrafts.map { if (it.key == key) it.copy(answer = value) else it }
+        markCreationDirty()
         creationError = null
     }
 
     fun addCard(): Long {
         val key = nextDraftKey++
         cardDrafts = cardDrafts + CardDraft(key = key)
+        markCreationDirty()
         return key
     }
 
     fun removeCardDraft(key: Long) {
         cardDrafts = cardDrafts.filterNot { it.key == key }
+        markCreationDirty()
         creationError = null
     }
 
     fun saveSet() {
+        saveSetInternal(exportAfterSave = false)
+    }
+
+    fun prepareExport() {
+        if (editingSetId == null) return
+        saveSetInternal(exportAfterSave = true)
+    }
+
+    private fun saveSetInternal(exportAfterSave: Boolean) {
         if (isSaving) return
         val trimmedName = setName.trim()
         val tolerance = toleranceText.toIntOrNull()
@@ -285,6 +337,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         ignoreCase = ignoreCase,
                         stripNonAlphanumeric = stripNonAlphanumeric,
                         swapQuestionAndAnswer = swapQuestionAndAnswer,
+                        showCorrectResult = showCorrectResult,
                         cards = nonEmptyCards,
                     )
                     database.loadSets()
@@ -292,8 +345,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             result.onSuccess { loadedSets ->
                 sets = loadedSets
-                editingSetId = null
-                screen = AppScreen.HOME
+                creationDirty = false
+                showLeaveCreationConfirmation = false
+                if (exportAfterSave) {
+                    val savedSet = loadedSets.firstOrNull { it.id == editingSetId }
+                    if (savedSet == null) {
+                        creationError = "The set could not be loaded for export."
+                    } else {
+                        exportJson = setToJson(savedSet)
+                        exportFilename = safeExportFilename(savedSet.name)
+                        showExportFilenameDialog = true
+                        creationError = null
+                    }
+                } else {
+                    editingSetId = null
+                    screen = AppScreen.HOME
+                }
             }.onFailure {
                 creationError = if (sets.any {
                         it.id != editingSetId && it.name.equals(trimmedName, ignoreCase = true)
@@ -305,6 +372,81 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             isSaving = false
+        }
+    }
+
+    fun updateExportFilename(value: String) {
+        exportFilename = value
+    }
+
+    fun confirmExportFilename(): String? {
+        val base = exportFilename.trim().ifEmpty { "learning-set" }
+        val filename = base.replace(Regex("(?i)\\.cl$"), "") + ".cl"
+        showExportFilenameDialog = false
+        return filename
+    }
+
+    fun cancelExport() {
+        showExportFilenameDialog = false
+        exportJson = null
+    }
+
+    fun writeExport(uri: Uri, resolver: ContentResolver) {
+        val json = exportJson ?: return
+        runCatching {
+            resolver.openOutputStream(uri)?.use { stream ->
+                stream.write(json.toByteArray(Charsets.UTF_8))
+            } ?: error("Unable to open the selected file")
+        }.onSuccess {
+            exportJson = null
+            creationError = null
+        }.onFailure {
+            creationError = "The file could not be written. Please choose another location."
+        }
+    }
+
+    fun importJson(json: String, invalidMessage: String? = null) {
+        val result = runCatching {
+            val root = JSONObject(json)
+            val importedCards = root.getJSONArray("c").let { array ->
+                buildList {
+                    for (index in 0 until array.length()) {
+                        val item = array.getJSONArray(index)
+                        add(
+                            CardDraft(
+                                key = index.toLong(),
+                                question = item.getString(0),
+                                answer = item.getString(1),
+                            ),
+                        )
+                    }
+                }
+            }
+            val defaultLanguage = availableLanguages.firstOrNull {
+                it.languageTag == Locale.getDefault().toLanguageTag()
+            } ?: availableLanguages.first()
+            fun languageFor(tag: String): LanguageOption = availableLanguages.firstOrNull {
+                it.languageTag.equals(tag, ignoreCase = true)
+            } ?: defaultLanguage
+            setName = root.getString("n").trim()
+            selectedQuestionLanguage = languageFor(root.getString("ql"))
+            selectedAnswerLanguage = languageFor(root.getString("al"))
+            toleranceText = root.getInt("t").coerceIn(0, 100).toString()
+            ignoreCase = root.getBoolean("i")
+            stripNonAlphanumeric = root.getBoolean("s")
+            swapQuestionAndAnswer = root.getBoolean("x")
+            showCorrectResult = root.getBoolean("r")
+            cardDrafts = importedCards.ifEmpty { listOf(CardDraft(0L)) }
+            nextDraftKey = maxOf(1, importedCards.size).toLong()
+            editingSetId = null
+            creationError = null
+            showExportFilenameDialog = false
+            creationDirty = true
+            showLeaveCreationConfirmation = false
+            screen = AppScreen.CREATE_SET
+        }
+        result.onFailure { error ->
+            creationError = invalidMessage ?: "Import failed: ${error.message ?: "invalid .cl file"}"
         }
     }
 
@@ -326,6 +468,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             result.onSuccess { loadedSets ->
                 sets = loadedSets
                 editingSetId = null
+                creationDirty = false
+                showLeaveCreationConfirmation = false
                 screen = AppScreen.HOME
             }.onFailure {
                 creationError = "The set could not be deleted. Please try again."
@@ -348,6 +492,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         errorCount = 0
         feedback = AnswerFeedback.NONE
         wrongDialogCard = null
+        correctResultCard = null
         isRetrying = false
         answerSequence++
         showLeaveConfirmation = false
@@ -359,22 +504,37 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val card = currentCard ?: return
         if (feedback != AnswerFeedback.NONE || wrongDialogCard != null) return
 
-        val correct = PracticeEngine.isCorrect(
-            expected = if (set.swapQuestionAndAnswer) card.question else card.answer,
-            actual = answer,
+        val expected = if (set.swapQuestionAndAnswer) card.question else card.answer
+        val normalizedExpected = PracticeEngine.normalizeAnswer(
+            expected,
+            set.ignoreCase,
+            set.stripNonAlphanumeric,
+        )
+        val normalizedActual = PracticeEngine.normalizeAnswer(
+            answer = answer,
             ignoreCase = set.ignoreCase,
             stripNonAlphanumeric = set.stripNonAlphanumeric,
-            tolerancePercent = set.tolerancePercent,
         )
+        val distance = PracticeEngine.levenshteinDistance(normalizedExpected, normalizedActual)
+        val maximumDistance = normalizedExpected.length * set.tolerancePercent / 100
+        val correct = if (set.tolerancePercent == 0) {
+            distance == 0
+        } else {
+            distance <= maximumDistance
+        }
         if (!isRetrying) registerTimedAnswer(correct)
         else renewTimerActivityWindow()
 
         if (correct) {
             feedback = AnswerFeedback.CORRECT
-            transitionJob = viewModelScope.launch {
-                delay(CORRECT_FLASH_MILLIS)
-                feedback = AnswerFeedback.NONE
-                advancePractice()
+            if (set.showCorrectResult && set.tolerancePercent > 0 && distance > 0) {
+                correctResultCard = card
+            } else {
+                transitionJob = viewModelScope.launch {
+                    delay(CORRECT_FLASH_MILLIS)
+                    feedback = AnswerFeedback.NONE
+                    advancePractice()
+                }
             }
         } else {
             if (!isRetrying) {
@@ -398,12 +558,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         answerSequence++
     }
 
+    fun acknowledgeCorrectResult() {
+        if (correctResultCard == null) return
+        correctResultCard = null
+        feedback = AnswerFeedback.NONE
+        advancePractice()
+    }
+
+    fun requestLeaveFromRetry() {
+        if (isRetrying) showLeaveConfirmation = true
+    }
+
     fun requestBack() {
         when (screen) {
             AppScreen.HOME -> Unit
             AppScreen.CREATE_SET -> {
-                editingSetId = null
-                screen = AppScreen.HOME
+                if (creationDirty) {
+                    showLeaveCreationConfirmation = true
+                } else {
+                    editingSetId = null
+                    screen = AppScreen.HOME
+                }
             }
             AppScreen.RESULTS -> screen = AppScreen.HOME
             AppScreen.PRACTICE -> showLeaveConfirmation = true
@@ -414,10 +589,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         showLeaveConfirmation = false
     }
 
+    fun continueEditingCreation() {
+        showLeaveCreationConfirmation = false
+    }
+
+    fun confirmLeaveCreation() {
+        showLeaveCreationConfirmation = false
+        editingSetId = null
+        creationDirty = false
+        exportJson = null
+        showExportFilenameDialog = false
+        screen = AppScreen.HOME
+    }
+
     fun confirmLeavePractice() {
         transitionJob?.cancel()
         showLeaveConfirmation = false
         wrongDialogCard = null
+        correctResultCard = null
         feedback = AnswerFeedback.NONE
         pauseTimerActivity()
         screen = AppScreen.HOME
@@ -574,6 +763,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             languageTag = languageTag,
             label = Locale.forLanguageTag(languageTag).displayName,
         ).also { savedOption -> availableLanguages = availableLanguages + savedOption }
+    }
+
+    private fun markCreationDirty() {
+        if (screen == AppScreen.CREATE_SET) creationDirty = true
+    }
+
+    private fun setToJson(set: LearningSet): String = JSONObject().apply {
+        // Compact keys and tuple cards keep QR payloads small. Engines, scores and trophies
+        // are deliberately absent: they are device-specific or derived state.
+        put("n", set.name)
+        put("ql", set.questionLanguageTag)
+        put("al", set.answerLanguageTag)
+        put("t", set.tolerancePercent)
+        put("i", set.ignoreCase)
+        put("s", set.stripNonAlphanumeric)
+        put("x", set.swapQuestionAndAnswer)
+        put("r", set.showCorrectResult)
+        put("c", JSONArray().apply {
+            set.cards.forEach { card ->
+                put(JSONArray().put(card.question).put(card.answer))
+            }
+        })
+    }.toString()
+
+    private fun safeExportFilename(name: String): String {
+        val clean = name.trim().replace(Regex("[^a-zA-Z0-9 _-]"), "_")
+            .trim().ifEmpty { "learning-set" }
+        return if (clean.lowercase().endsWith(".cl")) clean else "$clean.cl"
     }
 
     private companion object {
