@@ -30,6 +30,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var isLoading by mutableStateOf(true)
         private set
+    var repeatSetWhenNoMistakes by mutableStateOf(false)
+        private set
+    var showCorrectResult by mutableStateOf(false)
+        private set
+    var repeatMistakesCount by mutableIntStateOf(DEFAULT_REPEAT_MISTAKES_COUNT)
+        private set
+    var repeatMistakesCountText by mutableStateOf(DEFAULT_REPEAT_MISTAKES_COUNT.toString())
+        private set
+    private var savedDefaultQuestionLanguageTag = ""
+    private var savedDefaultQuestionTtsEngine = ""
+    private var savedDefaultAnswerLanguageTag = ""
+    private var savedDefaultAnswerTtsEngine = ""
 
     var availableLanguages by mutableStateOf(
         listOf(
@@ -40,6 +52,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             ),
         ),
     )
+        private set
+    var defaultQuestionLanguage by mutableStateOf(availableLanguages.first())
+        private set
+    var defaultAnswerLanguage by mutableStateOf(availableLanguages.first())
         private set
     var setName by mutableStateOf("")
         private set
@@ -54,8 +70,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var stripNonAlphanumeric by mutableStateOf(true)
         private set
     var swapQuestionAndAnswer by mutableStateOf(false)
-        private set
-    var showCorrectResult by mutableStateOf(false)
         private set
     var cardDrafts by mutableStateOf(defaultDrafts())
         private set
@@ -131,7 +145,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 val savedMinutes = database.loadTimerMinutes()
-                database.loadSets() to savedMinutes
+                Triple(database.loadSets(), savedMinutes, database.loadPracticeSettings())
             }
             sets = loaded.first
             loaded.second?.let { minutes ->
@@ -139,6 +153,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 remainingTimerMillis = minutes * 60_000L
                 updateDisplayedTimerSeconds()
             }
+            repeatSetWhenNoMistakes = loaded.third.repeatSetWhenNoMistakes
+            showCorrectResult = loaded.third.showCorrectResult
+            repeatMistakesCount = loaded.third.repeatMistakesCount
+            repeatMistakesCountText = loaded.third.repeatMistakesCount.toString()
+            defaultQuestionLanguage = languageFromSettings(
+                loaded.third.defaultQuestionLanguageTag,
+                loaded.third.defaultQuestionTtsEngine,
+            )
+            defaultAnswerLanguage = languageFromSettings(
+                loaded.third.defaultAnswerLanguageTag,
+                loaded.third.defaultAnswerTtsEngine,
+            )
+            savedDefaultQuestionLanguageTag = loaded.third.defaultQuestionLanguageTag
+            savedDefaultQuestionTtsEngine = loaded.third.defaultQuestionTtsEngine
+            savedDefaultAnswerLanguageTag = loaded.third.defaultAnswerLanguageTag
+            savedDefaultAnswerTtsEngine = loaded.third.defaultAnswerTtsEngine
             isLoading = false
         }
     }
@@ -154,6 +184,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (languages.isEmpty()) return
         val previousQuestion = selectedQuestionLanguage
         val previousAnswer = selectedAnswerLanguage
+        val previousDefaultQuestion = if (savedDefaultQuestionLanguageTag.isNotBlank()) {
+            LanguageOption(
+                savedDefaultQuestionTtsEngine,
+                savedDefaultQuestionLanguageTag,
+                savedDefaultQuestionLanguageTag,
+            )
+        } else defaultQuestionLanguage
+        val previousDefaultAnswer = if (savedDefaultAnswerLanguageTag.isNotBlank()) {
+            LanguageOption(
+                savedDefaultAnswerTtsEngine,
+                savedDefaultAnswerLanguageTag,
+                savedDefaultAnswerLanguageTag,
+            )
+        } else defaultAnswerLanguage
         val matchingQuestion = languages.firstOrNull {
             it.enginePackage == previousQuestion.enginePackage &&
                 it.languageTag == previousQuestion.languageTag
@@ -161,6 +205,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val matchingAnswer = languages.firstOrNull {
             it.enginePackage == previousAnswer.enginePackage &&
                 it.languageTag == previousAnswer.languageTag
+        }
+        val matchingDefaultQuestion = languages.firstOrNull {
+            it.enginePackage == previousDefaultQuestion.enginePackage &&
+                it.languageTag == previousDefaultQuestion.languageTag
+        }
+        val matchingDefaultAnswer = languages.firstOrNull {
+            it.enginePackage == previousDefaultAnswer.enginePackage &&
+                it.languageTag == previousDefaultAnswer.languageTag
         }
         val preserveQuestion = editingSetId != null && matchingQuestion == null
         val preserveAnswer = editingSetId != null && matchingAnswer == null
@@ -178,6 +230,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             ?: previousAnswer.takeIf { preserveAnswer }
             ?: languages.firstOrNull { it.languageTag == Locale.getDefault().toLanguageTag() }
             ?: languages.first()
+        defaultQuestionLanguage = matchingDefaultQuestion
+            ?: languages.firstOrNull { it.languageTag == previousDefaultQuestion.languageTag }
+            ?: defaultLanguage
+        defaultAnswerLanguage = matchingDefaultAnswer
+            ?: languages.firstOrNull { it.languageTag == previousDefaultAnswer.languageTag }
+            ?: defaultLanguage
     }
 
     fun openCreateSet() {
@@ -187,16 +245,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         exportJson = null
         showExportFilenameDialog = false
         setName = ""
-        val defaultLanguage = availableLanguages.firstOrNull {
-            it.languageTag == Locale.getDefault().toLanguageTag()
-        } ?: availableLanguages.first()
-        selectedQuestionLanguage = defaultLanguage
-        selectedAnswerLanguage = defaultLanguage
+        selectedQuestionLanguage = defaultQuestionLanguage
+        selectedAnswerLanguage = defaultAnswerLanguage
         toleranceText = "0"
         ignoreCase = false
         stripNonAlphanumeric = true
         swapQuestionAndAnswer = false
-        showCorrectResult = false
         nextDraftKey = 1L
         cardDrafts = defaultDrafts()
         creationError = null
@@ -220,7 +274,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         ignoreCase = set.ignoreCase
         stripNonAlphanumeric = set.stripNonAlphanumeric
         swapQuestionAndAnswer = set.swapQuestionAndAnswer
-        showCorrectResult = set.showCorrectResult
         val loadedDrafts = set.cards.mapIndexed { index, card ->
             CardDraft(key = index.toLong(), question = card.question, answer = card.answer)
         }
@@ -269,7 +322,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateShowCorrectResult(value: Boolean) {
         showCorrectResult = value
-        markCreationDirty()
+    }
+
+    fun chooseDefaultQuestionLanguage(value: LanguageOption) {
+        defaultQuestionLanguage = value
+        savedDefaultQuestionLanguageTag = value.languageTag
+        savedDefaultQuestionTtsEngine = value.enginePackage
+    }
+
+    fun chooseDefaultAnswerLanguage(value: LanguageOption) {
+        defaultAnswerLanguage = value
+        savedDefaultAnswerLanguageTag = value.languageTag
+        savedDefaultAnswerTtsEngine = value.enginePackage
     }
 
     fun updateQuestion(key: Long, value: String) {
@@ -337,7 +401,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         ignoreCase = ignoreCase,
                         stripNonAlphanumeric = stripNonAlphanumeric,
                         swapQuestionAndAnswer = swapQuestionAndAnswer,
-                        showCorrectResult = showCorrectResult,
                         cards = nonEmptyCards,
                     )
                     database.loadSets()
@@ -435,7 +498,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             ignoreCase = root.getBoolean("i")
             stripNonAlphanumeric = root.getBoolean("s")
             swapQuestionAndAnswer = root.getBoolean("x")
-            showCorrectResult = root.getBoolean("r")
             cardDrafts = importedCards.ifEmpty { listOf(CardDraft(0L)) }
             nextDraftKey = maxOf(1, importedCards.size).toLong()
             editingSetId = null
@@ -452,6 +514,37 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleSortOrder() {
         sortAscending = !sortAscending
+    }
+
+    fun openSettings() {
+        screen = AppScreen.SETTINGS
+    }
+
+    fun updateRepeatSetWhenNoMistakes(value: Boolean) {
+        repeatSetWhenNoMistakes = value
+    }
+
+    fun updateRepeatMistakesCount(value: String) {
+        if (!value.all(Char::isDigit)) return
+        val count = value.toIntOrNull()
+        if (count != null && count !in MIN_REPEAT_MISTAKES_COUNT..MAX_REPEAT_MISTAKES_COUNT) return
+        repeatMistakesCountText = value
+        if (count != null) repeatMistakesCount = count
+    }
+
+    fun closeSettings() {
+        repeatMistakesCountText = repeatMistakesCount.toString()
+        val settings = PracticeSettings(
+            showCorrectResult = showCorrectResult,
+            repeatSetWhenNoMistakes = repeatSetWhenNoMistakes,
+            repeatMistakesCount = repeatMistakesCount,
+            defaultQuestionLanguageTag = defaultQuestionLanguage.languageTag,
+            defaultQuestionTtsEngine = defaultQuestionLanguage.enginePackage,
+            defaultAnswerLanguageTag = defaultAnswerLanguage.languageTag,
+            defaultAnswerTtsEngine = defaultAnswerLanguage.enginePackage,
+        )
+        screen = AppScreen.HOME
+        viewModelScope.launch(Dispatchers.IO) { database.savePracticeSettings(settings) }
     }
 
     fun deleteEditingSet() {
@@ -484,7 +577,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         activeSet = set
         practiceCards = PracticeEngine.firstRound(set.cards)
         firstRoundLength = practiceCards.size
-        practiceTotal = firstRoundLength * 2
+        practiceTotal = if (repeatSetWhenNoMistakes) firstRoundLength * 2 else firstRoundLength
         practiceIndex = 0
         practiceNumber = 1
         currentCard = practiceCards.first()
@@ -527,7 +620,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         if (correct) {
             feedback = AnswerFeedback.CORRECT
-            if (set.showCorrectResult && set.tolerancePercent > 0 && distance > 0) {
+            if (showCorrectResult && set.tolerancePercent > 0 && distance > 0) {
                 correctResultCard = card
             } else {
                 transitionJob = viewModelScope.launch {
@@ -540,6 +633,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (!isRetrying) {
                 errorCount++
                 wrongCardIds += card.id
+                if (!repeatSetWhenNoMistakes && practiceIndex < firstRoundLength) {
+                    practiceTotal = firstRoundLength * 2
+                }
             }
             feedback = AnswerFeedback.WRONG
             wrongDialogCard = card
@@ -572,6 +668,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun requestBack() {
         when (screen) {
             AppScreen.HOME -> Unit
+            AppScreen.SETTINGS -> closeSettings()
             AppScreen.CREATE_SET -> {
                 if (creationDirty) {
                     showLeaveCreationConfirmation = true
@@ -618,11 +715,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun advancePractice() {
         practiceIndex++
-        if (practiceIndex == firstRoundLength) {
+        if (practiceIndex == firstRoundLength &&
+            (wrongCardIds.isNotEmpty() || repeatSetWhenNoMistakes)
+        ) {
             practiceCards = practiceCards + PracticeEngine.reviewRound(
                 cards = activeSet?.cards.orEmpty(),
                 wrongCardIds = wrongCardIds,
                 previousCardId = practiceCards.lastOrNull()?.id,
+                repeat = repeatMistakesCount,
             )
             practiceTotal = practiceCards.size
         }
@@ -765,6 +865,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         ).also { savedOption -> availableLanguages = availableLanguages + savedOption }
     }
 
+    private fun languageFromSettings(tag: String, engine: String): LanguageOption {
+        return availableLanguages.firstOrNull {
+            it.languageTag.equals(tag, ignoreCase = true) && it.enginePackage == engine
+        } ?: availableLanguages.firstOrNull {
+            it.languageTag.equals(tag, ignoreCase = true)
+        } ?: availableLanguages.first()
+    }
+
     private fun markCreationDirty() {
         if (screen == AppScreen.CREATE_SET) creationDirty = true
     }
@@ -779,7 +887,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         put("i", set.ignoreCase)
         put("s", set.stripNonAlphanumeric)
         put("x", set.swapQuestionAndAnswer)
-        put("r", set.showCorrectResult)
         put("c", JSONArray().apply {
             set.cards.forEach { card ->
                 put(JSONArray().put(card.question).put(card.answer))

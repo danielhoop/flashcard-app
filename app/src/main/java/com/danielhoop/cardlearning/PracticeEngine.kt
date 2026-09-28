@@ -3,7 +3,9 @@ package com.danielhoop.cardlearning
 import kotlin.math.min
 import kotlin.random.Random
 
-const val WRONG_ANSWER_REPETITIONS = 3
+const val DEFAULT_REPEAT_MISTAKES_COUNT = 3
+const val MIN_REPEAT_MISTAKES_COUNT = 0
+const val MAX_REPEAT_MISTAKES_COUNT = 5
 
 /** Pure practice logic, kept independent of Android so it can be unit tested. */
 object PracticeEngine {
@@ -65,7 +67,7 @@ object PracticeEngine {
         cards.shuffled(random)
 
     /**
-     * Builds a same-sized review round. Wrong cards are repeated three times where the
+     * Builds a same-sized review round. Wrong cards are repeated the requested number of times where the
      * set size permits it, displacing randomly chosen cards that were answered correctly.
      */
     fun reviewRound(
@@ -73,11 +75,21 @@ object PracticeEngine {
         wrongCardIds: Set<Long>,
         previousCardId: Long? = null,
         random: Random = Random.Default,
+        repeat: Int = DEFAULT_REPEAT_MISTAKES_COUNT,
     ): List<LearningCard> {
+        require(repeat in MIN_REPEAT_MISTAKES_COUNT..MAX_REPEAT_MISTAKES_COUNT)
         if (cards.isEmpty()) return emptyList()
         if (cards.size == 1) return cards
 
-        val safeRepeat = min(WRONG_ANSWER_REPETITIONS, (cards.size + 1) / 2)
+        val safeRepeat = min(repeat, (cards.size + 1) / 2)
+        if (safeRepeat == 0) {
+            return arrangeWithoutAdjacentDuplicates(
+                cards = cards.shuffled(random),
+                previousCardId = previousCardId,
+                fallback = cards,
+                random = random,
+            )
+        }
         val maximumImportantCards = cards.size / safeRepeat
         val important = cards
             .filter { it.id in wrongCardIds }

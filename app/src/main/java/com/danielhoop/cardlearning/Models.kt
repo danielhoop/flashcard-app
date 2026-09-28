@@ -17,7 +17,6 @@ data class LearningSet(
     val ignoreCase: Boolean,
     val stripNonAlphanumeric: Boolean,
     val swapQuestionAndAnswer: Boolean,
-    val showCorrectResult: Boolean,
     val cards: List<LearningCard>,
     val lastErrorCount: Int?,
 )
@@ -42,6 +41,16 @@ data class TimerHistoryEntry(
     val answerCount: Int,
 )
 
-enum class AppScreen { HOME, CREATE_SET, PRACTICE, RESULTS }
+data class PracticeSettings(
+    val showCorrectResult: Boolean,
+    val repeatSetWhenNoMistakes: Boolean,
+    val repeatMistakesCount: Int,
+    val defaultQuestionLanguageTag: String,
+    val defaultQuestionTtsEngine: String,
+    val defaultAnswerLanguageTag: String,
+    val defaultAnswerTtsEngine: String,
+)
+
+enum class AppScreen { HOME, CREATE_SET, SETTINGS, PRACTICE, RESULTS }
 
 enum class AnswerFeedback { NONE, CORRECT, WRONG }

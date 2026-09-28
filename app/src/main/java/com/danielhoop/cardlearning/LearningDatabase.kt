@@ -22,7 +22,6 @@ class LearningDatabase(context: Context) :
                 ignore_case INTEGER NOT NULL,
                 strip_non_alphanumeric INTEGER NOT NULL DEFAULT 1,
                 swap_question_answer INTEGER NOT NULL DEFAULT 0,
-                show_correct_result INTEGER NOT NULL DEFAULT 0,
                 last_error_count INTEGER
             )
             """.trimIndent(),
@@ -58,6 +57,7 @@ class LearningDatabase(context: Context) :
             )
             """.trimIndent(),
         )
+        createPracticeSettingsTable(database)
     }
 
     override fun onConfigure(database: SQLiteDatabase) {
@@ -71,6 +71,22 @@ class LearningDatabase(context: Context) :
                 "ALTER TABLE learning_set ADD COLUMN show_correct_result INTEGER NOT NULL DEFAULT 0",
             )
         }
+        if (oldVersion < 3) createPracticeSettingsTable(database)
+        if (oldVersion < 4) {
+            if (oldVersion >= 3) {
+                database.execSQL(
+                    "ALTER TABLE practice_settings ADD COLUMN show_correct_result INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+            migrateShowCorrectResultToPracticeSettings(database)
+            removeShowCorrectResultFromLearningSets(database)
+        }
+        if (oldVersion < 5) {
+            database.execSQL("ALTER TABLE practice_settings ADD COLUMN default_question_language_tag TEXT NOT NULL DEFAULT ''")
+            database.execSQL("ALTER TABLE practice_settings ADD COLUMN default_question_tts_engine TEXT NOT NULL DEFAULT ''")
+            database.execSQL("ALTER TABLE practice_settings ADD COLUMN default_answer_language_tag TEXT NOT NULL DEFAULT ''")
+            database.execSQL("ALTER TABLE practice_settings ADD COLUMN default_answer_tts_engine TEXT NOT NULL DEFAULT ''")
+        }
     }
 
     fun loadSets(): List<LearningSet> {
@@ -81,7 +97,7 @@ class LearningDatabase(context: Context) :
                 "id", "name", "question_language_tag", "question_tts_engine",
                 "answer_language_tag", "answer_tts_engine", "tolerance_percent",
                 "ignore_case", "strip_non_alphanumeric", "swap_question_answer",
-                "show_correct_result", "last_error_count",
+                "last_error_count",
             ),
             null,
             null,
@@ -121,9 +137,6 @@ class LearningDatabase(context: Context) :
                             swapQuestionAndAnswer = cursor.getInt(
                                 cursor.getColumnIndexOrThrow("swap_question_answer"),
                             ) != 0,
-                            showCorrectResult = cursor.getInt(
-                                cursor.getColumnIndexOrThrow("show_correct_result"),
-                            ) != 0,
                             cards = cardsBySet[id].orEmpty().map { it.second },
                             lastErrorCount = if (cursor.isNull(errorColumn)) {
                                 null
@@ -146,7 +159,6 @@ class LearningDatabase(context: Context) :
         ignoreCase: Boolean,
         stripNonAlphanumeric: Boolean,
         swapQuestionAndAnswer: Boolean,
-        showCorrectResult: Boolean,
         cards: List<Pair<String, String>>,
     ) {
         val database = writableDatabase
@@ -162,7 +174,6 @@ class LearningDatabase(context: Context) :
                 put("ignore_case", ignoreCase)
                 put("strip_non_alphanumeric", stripNonAlphanumeric)
                 put("swap_question_answer", swapQuestionAndAnswer)
-                put("show_correct_result", showCorrectResult)
             }
             val savedSetId = if (setId == null) {
                 database.insertOrThrow("learning_set", null, setValues)
@@ -226,6 +237,65 @@ class LearningDatabase(context: Context) :
         if (cursor.moveToFirst()) cursor.getInt(0) else null
     }
 
+    fun savePracticeSettings(settings: PracticeSettings) {
+        require(settings.repeatMistakesCount in MIN_REPEAT_MISTAKES_COUNT..MAX_REPEAT_MISTAKES_COUNT)
+        val values = ContentValues().apply {
+            put("id", PRACTICE_SETTINGS_ROW_ID)
+            put("show_correct_result", settings.showCorrectResult)
+            put("repeat_set_when_no_mistakes", settings.repeatSetWhenNoMistakes)
+            put("repeat_mistakes_count", settings.repeatMistakesCount)
+            put("default_question_language_tag", settings.defaultQuestionLanguageTag)
+            put("default_question_tts_engine", settings.defaultQuestionTtsEngine)
+            put("default_answer_language_tag", settings.defaultAnswerLanguageTag)
+            put("default_answer_tts_engine", settings.defaultAnswerTtsEngine)
+        }
+        writableDatabase.insertWithOnConflict(
+            "practice_settings",
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    fun loadPracticeSettings(): PracticeSettings = readableDatabase.query(
+        "practice_settings",
+        arrayOf(
+            "show_correct_result", "repeat_set_when_no_mistakes", "repeat_mistakes_count",
+            "default_question_language_tag", "default_question_tts_engine",
+            "default_answer_language_tag", "default_answer_tts_engine",
+        ),
+        "id = ?",
+        arrayOf(PRACTICE_SETTINGS_ROW_ID.toString()),
+        null,
+        null,
+        null,
+    ).use { cursor ->
+        if (!cursor.moveToFirst()) {
+            PracticeSettings(
+                showCorrectResult = false,
+                repeatSetWhenNoMistakes = false,
+                repeatMistakesCount = DEFAULT_REPEAT_MISTAKES_COUNT,
+                defaultQuestionLanguageTag = "",
+                defaultQuestionTtsEngine = "",
+                defaultAnswerLanguageTag = "",
+                defaultAnswerTtsEngine = "",
+            )
+        } else {
+            PracticeSettings(
+                showCorrectResult = cursor.getInt(0) != 0,
+                repeatSetWhenNoMistakes = cursor.getInt(1) != 0,
+                repeatMistakesCount = cursor.getInt(2).coerceIn(
+                    MIN_REPEAT_MISTAKES_COUNT,
+                    MAX_REPEAT_MISTAKES_COUNT,
+                ),
+                defaultQuestionLanguageTag = cursor.getString(3),
+                defaultQuestionTtsEngine = cursor.getString(4),
+                defaultAnswerLanguageTag = cursor.getString(5),
+                defaultAnswerTtsEngine = cursor.getString(6),
+            )
+        }
+    }
+
     fun saveTimerCompletion(
         finishedAtMillis: Long,
         durationMinutes: Int,
@@ -287,9 +357,104 @@ class LearningDatabase(context: Context) :
         }
     }
 
+    private fun createPracticeSettingsTable(database: SQLiteDatabase) {
+        database.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS practice_settings (
+                id INTEGER PRIMARY KEY,
+                show_correct_result INTEGER NOT NULL DEFAULT 0,
+                repeat_set_when_no_mistakes INTEGER NOT NULL DEFAULT 0,
+                repeat_mistakes_count INTEGER NOT NULL DEFAULT $DEFAULT_REPEAT_MISTAKES_COUNT,
+                default_question_language_tag TEXT NOT NULL DEFAULT '',
+                default_question_tts_engine TEXT NOT NULL DEFAULT '',
+                default_answer_language_tag TEXT NOT NULL DEFAULT '',
+                default_answer_tts_engine TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent(),
+        )
+    }
+
+    private fun removeShowCorrectResultFromLearningSets(database: SQLiteDatabase) {
+        database.execSQL("ALTER TABLE learning_card RENAME TO learning_card_before_v4")
+        database.execSQL("ALTER TABLE learning_set RENAME TO learning_set_before_v4")
+        database.execSQL(
+            """
+            CREATE TABLE learning_set (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                question_language_tag TEXT NOT NULL,
+                question_tts_engine TEXT NOT NULL,
+                answer_language_tag TEXT NOT NULL,
+                answer_tts_engine TEXT NOT NULL,
+                tolerance_percent INTEGER NOT NULL,
+                ignore_case INTEGER NOT NULL,
+                strip_non_alphanumeric INTEGER NOT NULL DEFAULT 1,
+                swap_question_answer INTEGER NOT NULL DEFAULT 0,
+                last_error_count INTEGER
+            )
+            """.trimIndent(),
+        )
+        database.execSQL(
+            """
+            INSERT INTO learning_set (
+                id, name, question_language_tag, question_tts_engine,
+                answer_language_tag, answer_tts_engine, tolerance_percent, ignore_case,
+                strip_non_alphanumeric, swap_question_answer, last_error_count
+            )
+            SELECT
+                id, name, question_language_tag, question_tts_engine,
+                answer_language_tag, answer_tts_engine, tolerance_percent, ignore_case,
+                strip_non_alphanumeric, swap_question_answer, last_error_count
+            FROM learning_set_before_v4
+            """.trimIndent(),
+        )
+        database.execSQL(
+            """
+            CREATE TABLE learning_card (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                set_id INTEGER NOT NULL,
+                position INTEGER NOT NULL,
+                question TEXT NOT NULL,
+                answer TEXT NOT NULL,
+                FOREIGN KEY(set_id) REFERENCES learning_set(id) ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+        database.execSQL(
+            """
+            INSERT INTO learning_card (id, set_id, position, question, answer)
+            SELECT id, set_id, position, question, answer FROM learning_card_before_v4
+            """.trimIndent(),
+        )
+        database.execSQL("DROP TABLE learning_card_before_v4")
+        database.execSQL("DROP TABLE learning_set_before_v4")
+    }
+
+    private fun migrateShowCorrectResultToPracticeSettings(database: SQLiteDatabase) {
+        val enabledInAnySet = database.rawQuery(
+            "SELECT EXISTS(SELECT 1 FROM learning_set WHERE show_correct_result != 0)",
+            null,
+        ).use { cursor ->
+            cursor.moveToFirst() && cursor.getInt(0) != 0
+        }
+        database.execSQL(
+            """
+            INSERT OR IGNORE INTO practice_settings (
+                id, show_correct_result, repeat_set_when_no_mistakes, repeat_mistakes_count
+            ) VALUES ($PRACTICE_SETTINGS_ROW_ID, 0, 0, $DEFAULT_REPEAT_MISTAKES_COUNT)
+            """.trimIndent(),
+        )
+        if (enabledInAnySet) {
+            database.execSQL(
+                "UPDATE practice_settings SET show_correct_result = 1 WHERE id = $PRACTICE_SETTINGS_ROW_ID",
+            )
+        }
+    }
+
     private companion object {
         const val DATABASE_NAME = "card_learning.db"
-        const val DATABASE_VERSION = 2
+        const val DATABASE_VERSION = 5
         const val TIMER_ROW_ID = 1
+        const val PRACTICE_SETTINGS_ROW_ID = 1
     }
 }

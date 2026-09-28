@@ -48,9 +48,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -62,6 +64,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -97,6 +100,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -113,7 +118,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.MultiFormatReader
@@ -130,6 +138,11 @@ private val PrimaryGreen = Color(0xFF536B3F)
 private val MildGreen = Color(0xFFD9EED4)
 private val MildRed = Color(0xFFF4D2CF)
 private val Ink = Color(0xFF20231F)
+
+private data class PendingSpeechRequest(
+    val languageTag: String,
+    val onText: (String) -> Unit,
+)
 
 class MainActivity : ComponentActivity() {
     private val model: AppViewModel by viewModels()
@@ -169,6 +182,36 @@ class MainActivity : ComponentActivity() {
                         model.importJson(json)
                     }
                 }
+                val speechRecognizer = remember { SpeechRecognitionController(applicationContext) }
+                var isSpeechRecognitionListening by remember { mutableStateOf(false) }
+                var speechRecognitionError by remember { mutableStateOf<String?>(null) }
+                var pendingSpeechRequest by remember {
+                    mutableStateOf<PendingSpeechRequest?>(null)
+                }
+                val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission(),
+                ) { granted ->
+                    val pendingRequest = pendingSpeechRequest
+                    pendingSpeechRequest = null
+                    if (granted && pendingRequest != null) {
+                        speechRecognizer.start(
+                            languageTag = pendingRequest.languageTag,
+                            onText = pendingRequest.onText,
+                            onListeningChanged = { isSpeechRecognitionListening = it },
+                            onUnavailable = { speechRecognitionError = it },
+                        )
+                    } else if (!granted) {
+                        speechRecognitionError = "Microphone permission is required for speech recognition."
+                    }
+                }
+                DisposableEffect(speechRecognizer) {
+                    onDispose { speechRecognizer.shutdown() }
+                }
+                LaunchedEffect(model.screen) {
+                    if (model.screen != AppScreen.PRACTICE && isSpeechRecognitionListening) {
+                        speechRecognizer.stop()
+                    }
+                }
                 CardLearningApp(
                     model = model,
                     onSpeak = speech::speak,
@@ -177,6 +220,29 @@ class MainActivity : ComponentActivity() {
                         importFileLauncher.launch(
                             arrayOf("application/octet-stream", "application/json", "text/plain", "*/*"),
                         )
+                    },
+                    isSpeechRecognitionListening = isSpeechRecognitionListening,
+                    speechRecognitionError = speechRecognitionError,
+                    onToggleSpeechRecognition = { languageTag, onText ->
+                        speechRecognitionError = null
+                        if (isSpeechRecognitionListening) {
+                            speechRecognizer.stop()
+                        } else if (
+                            ContextCompat.checkSelfPermission(
+                                this@MainActivity,
+                                Manifest.permission.RECORD_AUDIO,
+                            ) == PackageManager.PERMISSION_GRANTED
+                        ) {
+                            speechRecognizer.start(
+                                languageTag = languageTag,
+                                onText = onText,
+                                onListeningChanged = { isSpeechRecognitionListening = it },
+                                onUnavailable = { speechRecognitionError = it },
+                            )
+                        } else {
+                            pendingSpeechRequest = PendingSpeechRequest(languageTag, onText)
+                            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
                     },
                 )
             }
@@ -200,12 +266,22 @@ private fun CardLearningApp(
     onSpeak: (String, String, String) -> Unit,
     onExportFile: (String) -> Unit,
     onImportFile: () -> Unit,
+    isSpeechRecognitionListening: Boolean,
+    speechRecognitionError: String?,
+    onToggleSpeechRecognition: (String, (String) -> Unit) -> Unit,
 ) {
     BackHandler(enabled = model.screen != AppScreen.HOME) { model.requestBack() }
     when (model.screen) {
         AppScreen.HOME -> HomeScreen(model)
         AppScreen.CREATE_SET -> CreateSetScreen(model, onExportFile, onImportFile)
-        AppScreen.PRACTICE -> PracticeScreen(model, onSpeak)
+        AppScreen.SETTINGS -> SettingsScreen(model)
+        AppScreen.PRACTICE -> PracticeScreen(
+            model = model,
+            onSpeak = onSpeak,
+            isSpeechRecognitionListening = isSpeechRecognitionListening,
+            speechRecognitionError = speechRecognitionError,
+            onToggleSpeechRecognition = onToggleSpeechRecognition,
+        )
         AppScreen.RESULTS -> ResultsScreen(model)
     }
 }
@@ -229,7 +305,10 @@ private fun HomeScreen(model: AppViewModel) {
                         Text(if (model.sortAscending) "A–Z ↓" else "Z–A ↑")
                     }
                     TextButton(onClick = { showTimerDialog = true }) { Text("⏱ Timer") }
-                    TextButton(onClick = model::openCreateSet) { Text("Create new set") }
+                    TextButton(onClick = model::openCreateSet) { Text("+", fontSize = 26.sp) }
+                    TextButton(onClick = model::openSettings) {
+                        Icon(Icons.Default.Settings, contentDescription = "Settings")
+                    }
                 },
             )
         },
@@ -293,12 +372,83 @@ private fun EmptyHome(modifier: Modifier, onCreate: () -> Unit) {
         Text("Build your first learning set", fontSize = 25.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
         Text(
-            "Add questions and answers, then practise them in two focused rounds.",
+            "Add questions and answers, then practise them in focused rounds.",
             textAlign = TextAlign.Center,
             color = Color.DarkGray,
         )
         Spacer(Modifier.height(24.dp))
-        Button(onClick = onCreate) { Text("Create new set") }
+        Button(onClick = onCreate) { Text("+", fontSize = 26.sp) }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsScreen(model: AppViewModel) {
+    Scaffold(
+        containerColor = PageColor,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = { AppTopBar("Settings", model::closeSettings) },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 24.dp, vertical = 20.dp)
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    "Show correct result in case of difference",
+                    modifier = Modifier.weight(1f),
+                    fontSize = 17.sp,
+                )
+                Switch(
+                    checked = model.showCorrectResult,
+                    onCheckedChange = model::updateShowCorrectResult,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    "Repeat the set even if all answers are correct",
+                    modifier = Modifier.weight(1f),
+                    fontSize = 17.sp,
+                )
+                Switch(
+                    checked = model.repeatSetWhenNoMistakes,
+                    onCheckedChange = model::updateRepeatSetWhenNoMistakes,
+                )
+            }
+            OutlinedTextField(
+                value = model.repeatMistakesCountText,
+                onValueChange = model::updateRepeatMistakesCount,
+                label = { Text("Repeat mistakes ... times") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            LanguageDropdown(
+                label = "Default question language",
+                selected = model.defaultQuestionLanguage,
+                options = model.availableLanguages,
+                onSelect = model::chooseDefaultQuestionLanguage,
+            )
+            LanguageDropdown(
+                label = "Default answer language",
+                selected = model.defaultAnswerLanguage,
+                options = model.availableLanguages,
+                onSelect = model::chooseDefaultAnswerLanguage,
+            )
+        }
     }
 }
 
@@ -518,17 +668,6 @@ private fun CreateSetScreen(
                             .fillMaxWidth()
                             .focusRequester(toleranceFocusRequester),
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Show correct result in case of difference", fontSize = 17.sp)
-                        Switch(
-                            checked = model.showCorrectResult,
-                            onCheckedChange = model::updateShowCorrectResult,
-                        )
-                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -756,11 +895,23 @@ private fun LanguageDropdown(
     onSelect: (LanguageOption) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val matchingOptions = options.filter { option ->
+        option.label.contains(searchQuery, ignoreCase = true) ||
+            option.languageTag.contains(searchQuery, ignoreCase = true) ||
+            option.enginePackage.contains(searchQuery, ignoreCase = true)
+    }
     Column {
         Text(label, fontSize = 14.sp, color = Color.DarkGray)
         Spacer(Modifier.height(5.dp))
         Box(modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = {
+                    searchQuery = ""
+                    expanded = true
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Text(
                     selected.label,
                     modifier = Modifier.weight(1f),
@@ -772,14 +923,32 @@ private fun LanguageDropdown(
             }
             DropdownMenu(
                 expanded = expanded,
-                onDismissRequest = { expanded = false },
+                onDismissRequest = {
+                    searchQuery = ""
+                    expanded = false
+                },
                 modifier = Modifier.heightIn(max = 420.dp),
             ) {
-                options.forEach { option ->
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text("Search languages") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                )
+                if (matchingOptions.isEmpty()) {
+                    Text(
+                        "No matching language",
+                        modifier = Modifier.padding(16.dp),
+                        color = Color.DarkGray,
+                    )
+                }
+                matchingOptions.forEach { option ->
                     DropdownMenuItem(
                         text = { Text(option.label) },
                         onClick = {
                             onSelect(option)
+                            searchQuery = ""
                             expanded = false
                         },
                     )
@@ -794,6 +963,9 @@ private fun LanguageDropdown(
 private fun PracticeScreen(
     model: AppViewModel,
     onSpeak: (String, String, String) -> Unit,
+    isSpeechRecognitionListening: Boolean,
+    speechRecognitionError: String?,
+    onToggleSpeechRecognition: (String, (String) -> Unit) -> Unit,
 ) {
     val set = model.activeSet ?: return
     val card = model.currentCard ?: return
@@ -908,6 +1080,10 @@ private fun PracticeScreen(
                     model.wrongDialogCard == null && !model.showLeaveConfirmation &&
                     !model.isRetrying,
                 label = responseLabel,
+                speechLanguageTag = responseLanguageTag,
+                isSpeechRecognitionListening = isSpeechRecognitionListening,
+                speechRecognitionError = speechRecognitionError,
+                onToggleSpeechRecognition = onToggleSpeechRecognition,
                 onTextChanged = model::onAnswerTextChanged,
                 onSubmit = model::submitAnswer,
             )
@@ -938,6 +1114,10 @@ private fun PracticeScreen(
             responseLabel = responseLabel,
             sequence = model.answerSequence,
             enabled = model.feedback == AnswerFeedback.NONE,
+            speechLanguageTag = responseLanguageTag,
+            isSpeechRecognitionListening = isSpeechRecognitionListening,
+            speechRecognitionError = speechRecognitionError,
+            onToggleSpeechRecognition = onToggleSpeechRecognition,
             onTextChanged = model::onAnswerTextChanged,
             onSubmit = model::submitAnswer,
             onDismiss = model::requestLeaveFromRetry,
@@ -950,10 +1130,14 @@ private fun PracticeAnswerInput(
     sequence: Int,
     enabled: Boolean,
     label: String,
+    speechLanguageTag: String,
+    isSpeechRecognitionListening: Boolean,
+    speechRecognitionError: String?,
+    onToggleSpeechRecognition: (String, (String) -> Unit) -> Unit,
     onTextChanged: (Boolean) -> Unit,
     onSubmit: (String) -> Unit,
 ) {
-    var answer by remember(sequence) { mutableStateOf("") }
+    var answer by remember(sequence) { mutableStateOf(TextFieldValue("")) }
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -963,23 +1147,57 @@ private fun PracticeAnswerInput(
     }
 
     Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        OutlinedTextField(
-            value = answer,
-            onValueChange = { value ->
-                onTextChanged(value.length > answer.length)
-                answer = value
-            },
-            enabled = enabled,
-            label = { Text(label) },
-            minLines = 1,
-            maxLines = 5,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { onSubmit(answer) }),
-            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = answer,
+                onValueChange = { value ->
+                    onTextChanged(value.text.length > answer.text.length)
+                    answer = value
+                },
+                enabled = enabled,
+                label = { Text(label) },
+                minLines = 1,
+                maxLines = 5,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { onSubmit(answer.text) }),
+                modifier = Modifier.weight(1f).focusRequester(focusRequester),
+            )
+            IconButton(
+                onClick = {
+                    onToggleSpeechRecognition(speechLanguageTag) { recognizedText ->
+                        onTextChanged(recognizedText.length > answer.text.length)
+                        answer = TextFieldValue(
+                            text = recognizedText,
+                            selection = TextRange(recognizedText.length),
+                        )
+                    }
+                },
+                enabled = enabled || isSpeechRecognitionListening,
+            ) {
+                Icon(
+                    imageVector = if (isSpeechRecognitionListening) Icons.Default.Stop else Icons.Default.Mic,
+                    contentDescription = if (isSpeechRecognitionListening) {
+                        "Stop speech recognition"
+                    } else {
+                        "Start speech recognition"
+                    },
+                )
+            }
+        }
+        if (speechRecognitionError != null) {
+            Text(
+                speechRecognitionError,
+                modifier = Modifier.padding(top = 6.dp),
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 12.sp,
+            )
+        }
         Spacer(Modifier.height(12.dp))
         Button(
-            onClick = { onSubmit(answer) },
+            onClick = { onSubmit(answer.text) },
             enabled = enabled,
             modifier = Modifier.fillMaxWidth().height(52.dp),
         ) { Text("OK", fontSize = 18.sp) }
@@ -1059,6 +1277,10 @@ private fun RetryAnswerDialog(
     responseLabel: String,
     sequence: Int,
     enabled: Boolean,
+    speechLanguageTag: String,
+    isSpeechRecognitionListening: Boolean,
+    speechRecognitionError: String?,
+    onToggleSpeechRecognition: (String, (String) -> Unit) -> Unit,
     onTextChanged: (Boolean) -> Unit,
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -1079,6 +1301,10 @@ private fun RetryAnswerDialog(
                 sequence = sequence,
                 enabled = enabled,
                 label = responseLabel,
+                speechLanguageTag = speechLanguageTag,
+                isSpeechRecognitionListening = isSpeechRecognitionListening,
+                speechRecognitionError = speechRecognitionError,
+                onToggleSpeechRecognition = onToggleSpeechRecognition,
                 onTextChanged = onTextChanged,
                 onSubmit = onSubmit,
             )

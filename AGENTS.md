@@ -38,13 +38,18 @@ For a quick compile-only check:
 - Set-editor modifications mark the editor dirty. Back navigation must ask for confirmation before discarding unsaved changes; saving, deleting, or explicitly discarding clears that state.
 - TTS engines are device-specific. Do not serialize engine package names in learning-set exports; imports resolve languages to an available/default device engine.
 - Trophies, scores, and practice history are derived/local state and must not be included in exported JSON.
-- Keep export JSON compact because it may later be encoded as a QR payload. Current keys are `n`, `ql`, `al`, `t`, `i`, `s`, `x`, `r`, and `c`; cards are `[question, answer]` tuples. Backward compatibility is not required.
+- Keep export JSON compact because it may later be encoded as a QR payload. Current keys are `n`, `ql`, `al`, `t`, `i`, `s`, `x`, and `c`; cards are `[question, answer]` tuples. Backward compatibility is not required.
 - When adding persisted settings, update both the fresh-install schema and `LearningDatabase.onUpgrade`, incrementing the database version and providing an explicit migration.
-- The `showCorrectResult` setting displays a colored-star modal for tolerated but non-perfect answers; the compact export key is `r` and its database column is `show_correct_result`.
+- Global practice preferences are stored in the singleton `practice_settings` table. The settings screen saves them when it is closed, including through system back navigation.
+- Global settings also persist the default question and answer TTS language/engine selections. New set creation starts with those defaults, while set-specific selections remain editable.
+- Language pickers include a case-insensitive substring search over the displayed label, language tag, and engine package.
+- By default, a learning set has no review round when its first round has no mistakes. `repeatSetWhenNoMistakes` enables that round regardless; `repeatMistakesCount` accepts the same `0..5` range as `../1x1-android-app`, defaults to `3`, and controls wrong-card weighting in a same-sized review round.
+- The global `showCorrectResult` setting displays a colored-star modal for tolerated but non-perfect answers; it is stored in `practice_settings` and is not exported with learning sets.
 - Practice prompts and wrong-answer result dialogs use inline `Icons.AutoMirrored.Filled.VolumeUp` controls. The prompt and response speech callbacks must use their respective configured TTS engines/languages, and no “tap to listen” helper text is shown.
 - The main practice prompt surface should use the surrounding feedback background rather than a white fill. Dismissing the retry-answer dialog opens the existing leave-practice confirmation.
 - QR camera analysis must handle `ImageProxy` rotation without calling unsupported ZXing luminance-source rotation methods. Always close every `ImageProxy` in the analyzer.
 - TTS initialization callbacks can arrive asynchronously; avoid `lateinit` state that is read before initialization.
+- The practice response field can start Android speech recognition from its microphone control. Feed partial recognition results directly into the field, request `RECORD_AUDIO` at runtime, and select the response language (`answerLanguageTag`, or `questionLanguageTag` when question/answer is reversed). TTS engine packages do not select a speech-recognition service.
 
 ## Testing notes
 

@@ -51,8 +51,8 @@ class PracticeEngineTest {
     fun reviewRoundRepeatsWrongCardsThreeTimesAndKeepsOriginalLength() {
         val round = PracticeEngine.reviewRound(cards, setOf(3L, 7L), random = Random(2))
         assertEquals(cards.size, round.size)
-        assertEquals(3, round.count { it.id == 3L })
-        assertEquals(3, round.count { it.id == 7L })
+        assertEquals(DEFAULT_REPEAT_MISTAKES_COUNT, round.count { it.id == 3L })
+        assertEquals(DEFAULT_REPEAT_MISTAKES_COUNT, round.count { it.id == 7L })
         assertTrue(round.zipWithNext().all { (first, second) -> first.id != second.id })
     }
 
@@ -67,5 +67,30 @@ class PracticeEngineTest {
             )
             assertTrue(round.first().id != 3L)
         }
+    }
+
+    @Test
+    fun reviewRoundUsesConfiguredRepeatCount() {
+        val round = PracticeEngine.reviewRound(
+            cards = cards,
+            wrongCardIds = setOf(3L, 7L),
+            repeat = 2,
+            random = Random(3),
+        )
+
+        assertEquals(2, round.count { it.id == 3L })
+        assertEquals(2, round.count { it.id == 7L })
+    }
+
+    @Test
+    fun reviewRoundWithZeroRepeatsKeepsOneOfEachCard() {
+        val round = PracticeEngine.reviewRound(
+            cards = cards,
+            wrongCardIds = setOf(3L, 7L),
+            repeat = 0,
+            random = Random(4),
+        )
+
+        assertEquals(cards.map { it.id }.toSet(), round.map { it.id }.toSet())
     }
 }
