@@ -185,7 +185,7 @@ class MainActivity : ComponentActivity() {
                         model.importJson(json)
                     }
                 }
-                val speechRecognizer = remember { SpeechRecognitionController(applicationContext) }
+                val speechRecognizer = remember { SpeechRecognitionController(this@MainActivity) }
                 var isSpeechRecognitionListening by remember { mutableStateOf(false) }
                 var speechRecognitionError by remember { mutableStateOf<String?>(null) }
                 var pendingSpeechRequest by remember {
