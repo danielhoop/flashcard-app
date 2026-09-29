@@ -6,6 +6,11 @@ data class LearningCard(
     val answer: String,
 )
 
+data class LearningGroup(
+    val id: Long,
+    val name: String,
+)
+
 data class LearningSet(
     val id: Long,
     val name: String,
@@ -51,6 +56,8 @@ data class PracticeSettings(
     val defaultAnswerTtsEngine: String,
 )
 
-enum class AppScreen { HOME, CREATE_SET, SETTINGS, PRACTICE, RESULTS }
+enum class AppScreen {
+    HOME, CREATE_GROUP, GROUP_SETTINGS, GROUP_SETS, CREATE_SET, SETTINGS, PRACTICE, RESULTS,
+}
 
 enum class AnswerFeedback { NONE, CORRECT, WRONG }

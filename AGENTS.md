@@ -2,7 +2,7 @@
 
 ## Overview
 
-This is a Kotlin Android app built with Jetpack Compose. It helps users create foreign-language question/answer learning sets, practise them with text-to-speech, and export/import sets as `.cl` files or QR codes.
+This is a Kotlin Android app built with Jetpack Compose. It helps users organise foreign-language question/answer learning sets into groups, practise them with text-to-speech, and export/import sets as `.cl` files or QR codes.
 
 ## Project layout
 
@@ -40,6 +40,7 @@ For a quick compile-only check:
 - Trophies, scores, and practice history are derived/local state and must not be included in exported JSON.
 - Keep export JSON compact because it may later be encoded as a QR payload. Current keys are `n`, `ql`, `al`, `t`, `i`, `s`, `x`, and `c`; cards are `[question, answer]` tuples. Backward compatibility is not required.
 - When adding persisted settings, update both the fresh-install schema and `LearningDatabase.onUpgrade`, incrementing the database version and providing an explicit migration.
+- Learning sets belong to a `learning_group`. Home lists and sorts groups; selecting a group opens the set list. Database migration v6 puts all pre-group sets into `Group 1`.
 - Global practice preferences are stored in the singleton `practice_settings` table. The settings screen saves them when it is closed, including through system back navigation.
 - Global settings also persist the default question and answer TTS language/engine selections. New set creation starts with those defaults, while set-specific selections remain editable.
 - Language pickers include a case-insensitive substring search over the displayed label, language tag, and engine package.

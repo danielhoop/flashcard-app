@@ -74,6 +74,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.lightColorScheme
@@ -98,6 +99,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
@@ -273,6 +276,9 @@ private fun CardLearningApp(
     BackHandler(enabled = model.screen != AppScreen.HOME) { model.requestBack() }
     when (model.screen) {
         AppScreen.HOME -> HomeScreen(model)
+        AppScreen.CREATE_GROUP -> CreateGroupScreen(model)
+        AppScreen.GROUP_SETTINGS -> GroupSettingsScreen(model)
+        AppScreen.GROUP_SETS -> GroupSetsScreen(model)
         AppScreen.CREATE_SET -> CreateSetScreen(model, onExportFile, onImportFile)
         AppScreen.SETTINGS -> SettingsScreen(model)
         AppScreen.PRACTICE -> PracticeScreen(
@@ -289,9 +295,6 @@ private fun CardLearningApp(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HomeScreen(model: AppViewModel) {
-    var showTimerDialog by remember { mutableStateOf(false) }
-    var showHistoryDialog by remember { mutableStateOf(false) }
-
     Scaffold(
         containerColor = PageColor,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -304,8 +307,7 @@ private fun HomeScreen(model: AppViewModel) {
                     TextButton(onClick = model::toggleSortOrder) {
                         Text(if (model.sortAscending) "A–Z ↓" else "Z–A ↑")
                     }
-                    TextButton(onClick = { showTimerDialog = true }) { Text("⏱ Timer") }
-                    TextButton(onClick = model::openCreateSet) { Text("+", fontSize = 26.sp) }
+                    TextButton(onClick = model::openCreateGroup) { Text("+", fontSize = 26.sp) }
                     TextButton(onClick = model::openSettings) {
                         Icon(Icons.Default.Settings, contentDescription = "Settings")
                     }
@@ -319,9 +321,9 @@ private fun HomeScreen(model: AppViewModel) {
                 contentAlignment = Alignment.Center,
             ) { CircularProgressIndicator() }
 
-            model.sortedSets.isEmpty() -> EmptyHome(
+            model.sortedGroups.isEmpty() -> EmptyHome(
                 modifier = Modifier.fillMaxSize().padding(padding),
-                onCreate = model::openCreateSet,
+                onCreate = model::openCreateGroup,
             )
 
             else -> LazyColumn(
@@ -329,11 +331,11 @@ private fun HomeScreen(model: AppViewModel) {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item { Spacer(Modifier.height(4.dp)) }
-                items(model.sortedSets, key = { it.id }) { set ->
-                    LearningSetCard(
-                        set = set,
-                        onClick = { model.startPractice(set) },
-                        onLongClick = { model.openEditSet(set) },
+                items(model.sortedGroups, key = { it.id }) { group ->
+                    LearningGroupCard(
+                        group = group,
+                        onClick = { model.openGroup(group) },
+                        onLongClick = { model.openEditGroup(group) },
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
                 }
@@ -342,6 +344,127 @@ private fun HomeScreen(model: AppViewModel) {
         }
     }
 
+}
+
+@Composable
+private fun EmptyHome(modifier: Modifier, onCreate: () -> Unit) {
+    Column(
+        modifier = modifier.padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("Build your first group", fontSize = 25.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "Add a group, then create learning sets inside it.",
+            textAlign = TextAlign.Center,
+            color = Color.DarkGray,
+        )
+        Spacer(Modifier.height(24.dp))
+        Button(onClick = onCreate) { Text("+", fontSize = 26.sp) }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CreateGroupScreen(model: AppViewModel) {
+    Scaffold(
+        containerColor = PageColor,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = { AppTopBar("Create group", model::cancelCreateGroup) },
+    ) { padding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            OutlinedTextField(
+                value = model.groupName,
+                onValueChange = model::updateGroupName,
+                label = { Text("Group name") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { model.createGroup() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            model.groupCreationError?.let { error ->
+                Text(error, color = MaterialTheme.colorScheme.error)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedButton(
+                    onClick = model::cancelCreateGroup,
+                    modifier = Modifier.weight(1f),
+                ) { Text("Cancel") }
+                Button(
+                    onClick = model::createGroup,
+                    enabled = !model.isCreatingGroup,
+                    modifier = Modifier.weight(1f),
+                ) { Text("Create") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GroupSetsScreen(model: AppViewModel) {
+    val group = model.selectedGroup ?: return
+    var showTimerDialog by remember { mutableStateOf(false) }
+    var showHistoryDialog by remember { mutableStateOf(false) }
+    Scaffold(
+        containerColor = PageColor,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            AppTopBar("", model::leaveGroup, actions = {
+                TextButton(onClick = model::toggleSortOrder) {
+                    Text(if (model.sortAscending) "A–Z ↓" else "Z–A ↑")
+                }
+                TextButton(onClick = { showTimerDialog = true }) { Text("⏱ Timer") }
+                TextButton(onClick = model::openCreateSet) { Text("+", fontSize = 26.sp) }
+            })
+        },
+    ) { padding ->
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            Text(
+                group.name,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                textAlign = TextAlign.Center,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Box(modifier = Modifier.fillMaxSize().weight(1f)) {
+                when {
+                    model.isGroupLoading -> Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) { CircularProgressIndicator() }
+
+                    model.sortedSets.isEmpty() -> EmptyGroup(
+                        modifier = Modifier.fillMaxSize(),
+                        onCreate = model::openCreateSet,
+                    )
+
+                    else -> LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        item { Spacer(Modifier.height(4.dp)) }
+                        items(model.sortedSets, key = { it.id }) { set ->
+                            LearningSetCard(
+                                set = set,
+                                onClick = { model.startPractice(set) },
+                                onLongClick = { model.openEditSet(set) },
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
+                        item { Spacer(Modifier.height(20.dp).navigationBarsPadding()) }
+                    }
+                }
+            }
+        }
+    }
     if (showTimerDialog) {
         TimerDialog(
             initialMinutes = model.timerMinutes,
@@ -357,27 +480,166 @@ private fun HomeScreen(model: AppViewModel) {
             },
         )
     }
-    if (showHistoryDialog) {
-        TimerHistoryDialog(model = model, onDismiss = { showHistoryDialog = false })
-    }
+    if (showHistoryDialog) TimerHistoryDialog(model = model, onDismiss = { showHistoryDialog = false })
 }
 
 @Composable
-private fun EmptyHome(modifier: Modifier, onCreate: () -> Unit) {
+private fun EmptyGroup(modifier: Modifier, onCreate: () -> Unit) {
     Column(
         modifier = modifier.padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Text("Build your first learning set", fontSize = 25.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "Add questions and answers, then practise them in focused rounds.",
-            textAlign = TextAlign.Center,
-            color = Color.DarkGray,
-        )
+        Text("This group has no learning sets", fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(24.dp))
         Button(onClick = onCreate) { Text("+", fontSize = 26.sp) }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LearningGroupCard(
+    group: LearningGroup,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth().combinedClickable(
+            onClick = onClick,
+            onLongClick = onLongClick,
+        ),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Text(
+            group.name,
+            modifier = Modifier.padding(18.dp),
+            fontSize = 21.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GroupSettingsScreen(model: AppViewModel) {
+    var showDeleteConfirmation by remember { mutableStateOf(false) }
+    var showFinalDeleteConfirmation by remember { mutableStateOf(false) }
+    Scaffold(
+        containerColor = PageColor,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            AppTopBar("Group settings", model::cancelGroupEdit, actions = {
+                TextButton(onClick = { showDeleteConfirmation = true }) { TrashIcon() }
+            })
+        },
+        bottomBar = {
+            Surface(shadowElevation = 8.dp, color = PageColor) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = model::cancelGroupEdit,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Cancel") }
+                    Button(
+                        onClick = model::saveGroupEdit,
+                        enabled = !model.isSavingGroup,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Save") }
+                }
+            }
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OutlinedTextField(
+                value = model.editingGroupName,
+                onValueChange = model::updateEditingGroupName,
+                label = { Text("Group name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            model.groupEditError?.let { error ->
+                Text(error, color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+    if (showDeleteConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirmation = false },
+            containerColor = PageColor,
+            title = { Text("Delete group?") },
+            text = {
+                Text(
+                    buildAnnotatedString {
+                        append("Delete group \"${model.editingGroupName}\" ")
+                        pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
+                        append("and all learning sets")
+                        pop()
+                        append(" inside it?")
+                    },
+                )
+            },
+            confirmButton = {
+                Button(onClick = { showDeleteConfirmation = false }) { Text("Keep it") }
+            },
+            dismissButton = {
+                TextButton(
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = Color(0xFF8B0000),
+                    ),
+                    onClick = {
+                        showDeleteConfirmation = false
+                        showFinalDeleteConfirmation = true
+                    },
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Delete entire group")
+                        TrashIcon()
+                    }
+                }
+            },
+        )
+    }
+    if (showFinalDeleteConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showFinalDeleteConfirmation = false },
+            containerColor = PageColor,
+            title = { Text("Are you sure 🧐?") },
+            text = { Text("All sets will be deleted!") },
+            confirmButton = {
+                Button(onClick = { showFinalDeleteConfirmation = false }) { Text("Keep it") }
+            },
+            dismissButton = {
+                TextButton(
+                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF8B0000)),
+                    onClick = {
+                        showFinalDeleteConfirmation = false
+                        model.deleteEditingGroup()
+                    },
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Delete entire group")
+                        TrashIcon()
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -765,6 +1027,7 @@ private fun CreateSetScreen(
             },
             dismissButton = {
                 TextButton(
+                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF8B0000)),
                     onClick = {
                         showDeleteConfirmation = false
                         model.deleteEditingSet()

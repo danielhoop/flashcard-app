@@ -177,3 +177,26 @@ At the bottom of the global configuration, add "Default question language" and "
 
 -----
 I don't like the drop down behavoir for the languages. If there are many languages, the user struggles to find the right one. Can you add a search field to that drop down that filters the available choices? The search should ignore case and find strings also in the middle (not only from the beginning).
+
+-----
+We need a new hierarchy to group set of cards. The start screen lists all groups with their names.
+The user sees in the top right corner the sort symbol (implement sort logic), the "+" symbol and the gear symbol. The gear symbol has the usual effect -> global configuration. But the "+" symbol leads to a screen to create a group. The user can specify the name of the group and press "Create" (primary) or "Cancel". Then, the screen procees to the list of sets within a group which is empty in the beginning.
+The rest of the app, that is, the behaviour within a group is the same as now.
+For database migration, add all existing set of cards into one group that is called "Group 1".
+Long pressing a group leads to the group settings (which contain only the group name at the moment). There, the user sees a Cancel and Save button.
+Move the timer button to the group overview screen.
+
+-----
+Add a possibility to Delete a group. Add that bin symbol in the top right corner of the group configuration screen. Implement a prompt asking to really delete. The same way like when deleting a card set. Primary choice is not to delete. On delete, cascade delete card sets in that group.
+
+-----
+Write "and all learning sets" in the delete group prompt in bold font. Also write "Delete entire group <trash>" in dark red color
+
+-----
+Add another prompt afterwards that says:
+Are you sure (smiley with monoccle)? All sets will be deleted!
+Once again the same cancel / confirm buttons with the same stylings as before.
+Also implement that cancel / confirm button style to the deletion prompf of a card set
+
+-----
+Move the group title that is now in the crowded header line together with "Back", the sort, "Timer", "+" in a dedicated title row/line below.

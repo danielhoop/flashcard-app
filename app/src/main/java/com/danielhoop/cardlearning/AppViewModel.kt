@@ -24,7 +24,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     var screen by mutableStateOf(AppScreen.HOME)
         private set
+    var groups by mutableStateOf<List<LearningGroup>>(emptyList())
+        private set
     var sets by mutableStateOf<List<LearningSet>>(emptyList())
+        private set
+    var selectedGroup by mutableStateOf<LearningGroup?>(null)
+        private set
+    var isGroupLoading by mutableStateOf(false)
+        private set
+    var groupName by mutableStateOf("")
+        private set
+    var groupCreationError by mutableStateOf<String?>(null)
+        private set
+    var isCreatingGroup by mutableStateOf(false)
+        private set
+    var editingGroupId by mutableStateOf<Long?>(null)
+        private set
+    var editingGroupName by mutableStateOf("")
+        private set
+    var groupEditError by mutableStateOf<String?>(null)
+        private set
+    var isSavingGroup by mutableStateOf(false)
         private set
     var sortAscending by mutableStateOf(true)
         private set
@@ -145,9 +165,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 val savedMinutes = database.loadTimerMinutes()
-                Triple(database.loadSets(), savedMinutes, database.loadPracticeSettings())
+                Triple(database.loadGroups(), savedMinutes, database.loadPracticeSettings())
             }
-            sets = loaded.first
+            groups = loaded.first
             loaded.second?.let { minutes ->
                 timerMinutes = minutes
                 remainingTimerMillis = minutes * 60_000L
@@ -178,6 +198,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             sets.sortedBy { it.name.lowercase() }
         } else {
             sets.sortedByDescending { it.name.lowercase() }
+        }
+
+    val sortedGroups: List<LearningGroup>
+        get() = if (sortAscending) {
+            groups.sortedBy { it.name.lowercase() }
+        } else {
+            groups.sortedByDescending { it.name.lowercase() }
         }
 
     fun updateLanguages(languages: List<LanguageOption>) {
@@ -238,7 +265,152 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             ?: defaultLanguage
     }
 
+    fun openCreateGroup() {
+        groupName = ""
+        groupCreationError = null
+        screen = AppScreen.CREATE_GROUP
+    }
+
+    fun updateGroupName(value: String) {
+        groupName = value
+        groupCreationError = null
+    }
+
+    fun createGroup() {
+        if (isCreatingGroup) return
+        val name = groupName.trim()
+        if (name.isEmpty()) {
+            groupCreationError = "Enter a name for this group."
+            return
+        }
+        isCreatingGroup = true
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val id = database.createGroup(name)
+                    database.loadGroups() to id
+                }
+            }
+            result.onSuccess { (loadedGroups, groupId) ->
+                groups = loadedGroups
+                selectedGroup = loadedGroups.first { it.id == groupId }
+                sets = emptyList()
+                screen = AppScreen.GROUP_SETS
+            }.onFailure {
+                groupCreationError = if (groups.any { it.name.equals(name, ignoreCase = true) }) {
+                    "A group with this name already exists."
+                } else {
+                    "The group could not be created. Please try again."
+                }
+            }
+            isCreatingGroup = false
+        }
+    }
+
+    fun cancelCreateGroup() {
+        groupCreationError = null
+        screen = AppScreen.HOME
+    }
+
+    fun openEditGroup(group: LearningGroup) {
+        editingGroupId = group.id
+        editingGroupName = group.name
+        groupEditError = null
+        screen = AppScreen.GROUP_SETTINGS
+    }
+
+    fun updateEditingGroupName(value: String) {
+        editingGroupName = value
+        groupEditError = null
+    }
+
+    fun cancelGroupEdit() {
+        editingGroupId = null
+        groupEditError = null
+        screen = AppScreen.HOME
+    }
+
+    fun saveGroupEdit() {
+        if (isSavingGroup) return
+        val groupId = editingGroupId ?: return
+        val name = editingGroupName.trim()
+        if (name.isEmpty()) {
+            groupEditError = "Enter a name for this group."
+            return
+        }
+        isSavingGroup = true
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    database.updateGroup(groupId, name)
+                    database.loadGroups()
+                }
+            }
+            result.onSuccess { loadedGroups ->
+                groups = loadedGroups
+                selectedGroup = selectedGroup?.let { selected ->
+                    loadedGroups.firstOrNull { it.id == selected.id }
+                }
+                editingGroupId = null
+                groupEditError = null
+                screen = AppScreen.GROUP_SETS.takeIf { selectedGroup != null } ?: AppScreen.HOME
+            }.onFailure {
+                groupEditError = if (groups.any {
+                        it.id != groupId && it.name.equals(name, ignoreCase = true)
+                    }
+                ) {
+                    "A group with this name already exists."
+                } else {
+                    "The group could not be saved. Please try again."
+                }
+            }
+            isSavingGroup = false
+        }
+    }
+
+    fun deleteEditingGroup() {
+        if (isSavingGroup) return
+        val groupId = editingGroupId ?: return
+        isSavingGroup = true
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    database.deleteGroup(groupId)
+                    database.loadGroups()
+                }
+            }
+            result.onSuccess { loadedGroups ->
+                groups = loadedGroups
+                selectedGroup = null
+                sets = emptyList()
+                editingGroupId = null
+                groupEditError = null
+                screen = AppScreen.HOME
+            }.onFailure {
+                groupEditError = "The group could not be deleted. Please try again."
+            }
+            isSavingGroup = false
+        }
+    }
+
+    fun openGroup(group: LearningGroup) {
+        selectedGroup = group
+        isGroupLoading = true
+        screen = AppScreen.GROUP_SETS
+        viewModelScope.launch {
+            sets = withContext(Dispatchers.IO) { database.loadSets(group.id) }
+            isGroupLoading = false
+        }
+    }
+
+    fun leaveGroup() {
+        selectedGroup = null
+        sets = emptyList()
+        screen = AppScreen.HOME
+    }
+
     fun openCreateSet() {
+        if (selectedGroup == null) return
         editingSetId = null
         creationDirty = false
         showLeaveCreationConfirmation = false
@@ -372,6 +544,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun saveSetInternal(exportAfterSave: Boolean) {
         if (isSaving) return
+        val groupId = selectedGroup?.id
+        if (groupId == null) {
+            creationError = "Choose a group before creating a learning set."
+            return
+        }
         val trimmedName = setName.trim()
         val tolerance = toleranceText.toIntOrNull()
         val nonEmptyCards = cardDrafts
@@ -394,6 +571,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.IO) {
                     database.saveSet(
                         setId = editingSetId,
+                        groupId = groupId,
                         name = trimmedName,
                         questionLanguage = selectedQuestionLanguage,
                         answerLanguage = selectedAnswerLanguage,
@@ -403,7 +581,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         swapQuestionAndAnswer = swapQuestionAndAnswer,
                         cards = nonEmptyCards,
                     )
-                    database.loadSets()
+                    database.loadSets(groupId)
                 }
             }
             result.onSuccess { loadedSets ->
@@ -422,7 +600,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 } else {
                     editingSetId = null
-                    screen = AppScreen.HOME
+                    screen = AppScreen.GROUP_SETS
                 }
             }.onFailure {
                 creationError = if (sets.any {
@@ -549,13 +727,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteEditingSet() {
         val setId = editingSetId ?: return
+        val groupId = selectedGroup?.id ?: return
         if (isSaving) return
         isSaving = true
         viewModelScope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
                     database.deleteSet(setId)
-                    database.loadSets()
+                    database.loadSets(groupId)
                 }
             }
             result.onSuccess { loadedSets ->
@@ -563,7 +742,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 editingSetId = null
                 creationDirty = false
                 showLeaveCreationConfirmation = false
-                screen = AppScreen.HOME
+                screen = AppScreen.GROUP_SETS
             }.onFailure {
                 creationError = "The set could not be deleted. Please try again."
             }
@@ -668,16 +847,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun requestBack() {
         when (screen) {
             AppScreen.HOME -> Unit
+            AppScreen.CREATE_GROUP -> cancelCreateGroup()
+            AppScreen.GROUP_SETTINGS -> cancelGroupEdit()
+            AppScreen.GROUP_SETS -> leaveGroup()
             AppScreen.SETTINGS -> closeSettings()
             AppScreen.CREATE_SET -> {
                 if (creationDirty) {
                     showLeaveCreationConfirmation = true
                 } else {
                     editingSetId = null
-                    screen = AppScreen.HOME
+                    screen = AppScreen.GROUP_SETS
                 }
             }
-            AppScreen.RESULTS -> screen = AppScreen.HOME
+            AppScreen.RESULTS -> screen = AppScreen.GROUP_SETS
             AppScreen.PRACTICE -> showLeaveConfirmation = true
         }
     }
@@ -696,7 +878,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         creationDirty = false
         exportJson = null
         showExportFilenameDialog = false
-        screen = AppScreen.HOME
+        screen = AppScreen.GROUP_SETS
     }
 
     fun confirmLeavePractice() {
@@ -706,11 +888,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         correctResultCard = null
         feedback = AnswerFeedback.NONE
         pauseTimerActivity()
-        screen = AppScreen.HOME
+        screen = AppScreen.GROUP_SETS
     }
 
     fun finishResults() {
-        screen = AppScreen.HOME
+        screen = AppScreen.GROUP_SETS
     }
 
     private fun advancePractice() {
