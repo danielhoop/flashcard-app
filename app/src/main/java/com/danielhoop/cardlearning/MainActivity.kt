@@ -3,6 +3,7 @@ package com.danielhoop.cardlearning
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -28,6 +29,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -78,15 +80,18 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -136,11 +141,17 @@ import com.google.zxing.EncodeHintType
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-private val PageColor = Color(0xFFF7F5ED)
+private val PageColor: Color
+    @Composable get() = MaterialTheme.colorScheme.background
 private val PrimaryGreen = Color(0xFF536B3F)
-private val MildGreen = Color(0xFFD9EED4)
-private val MildRed = Color(0xFFF4D2CF)
-private val Ink = Color(0xFF20231F)
+private val MildGreen: Color
+    @Composable get() = if (isSystemInDarkThemeEnabled()) Color(0xFF24432C) else Color(0xFFD9EED4)
+private val MildRed: Color
+    @Composable get() = if (isSystemInDarkThemeEnabled()) Color(0xFF542D2B) else Color(0xFFF4D2CF)
+
+@Composable
+private fun isSystemInDarkThemeEnabled(): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isSystemInDarkTheme()
 
 private data class PendingSpeechRequest(
     val languageTag: String,
@@ -157,14 +168,30 @@ class MainActivity : ComponentActivity() {
         speech = TtsController(applicationContext)
         speech.discoverLanguages(model::updateLanguages)
         setContent {
+            val darkTheme = isSystemInDarkThemeEnabled()
             MaterialTheme(
-                colorScheme = lightColorScheme(
-                    primary = PrimaryGreen,
-                    background = PageColor,
-                    surface = PageColor,
-                    onBackground = Ink,
-                    onSurface = Ink,
-                ),
+                colorScheme = if (darkTheme) {
+                    darkColorScheme(
+                        primary = Color(0xFFB7D19A),
+                        onPrimary = Color(0xFF24311B),
+                        background = Color(0xFF121510),
+                        surface = Color(0xFF1D211A),
+                        onBackground = Color(0xFFE5E8DE),
+                        onSurface = Color(0xFFE5E8DE),
+                        surfaceVariant = Color(0xFF41483B),
+                        onSurfaceVariant = Color(0xFFC2C9B9),
+                    )
+                } else {
+                    lightColorScheme(
+                        primary = PrimaryGreen,
+                        background = Color(0xFFF7F5ED),
+                        surface = Color(0xFFF7F5ED),
+                        onBackground = Color(0xFF20231F),
+                        onSurface = Color(0xFF20231F),
+                        surfaceVariant = Color(0xFFE6E3DA),
+                        onSurfaceVariant = Color(0xFF555A50),
+                    )
+                },
             ) {
                 val exportFileLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.CreateDocument("application/octet-stream"),
@@ -182,7 +209,11 @@ class MainActivity : ComponentActivity() {
                         val json = contentResolver.openInputStream(uri)?.use { input ->
                             input.readBytes().toString(Charsets.UTF_8)
                         }.orEmpty()
-                        model.importJson(json)
+                        if (model.screen == AppScreen.CREATE_GROUP) {
+                            model.importLearningObjectJson(json)
+                        } else {
+                            model.importJson(json)
+                        }
                     }
                 }
                 val speechRecognizer = remember { SpeechRecognitionController(this@MainActivity) }
@@ -276,9 +307,9 @@ private fun CardLearningApp(
     BackHandler(enabled = model.screen != AppScreen.HOME) { model.requestBack() }
     when (model.screen) {
         AppScreen.HOME -> HomeScreen(model)
-        AppScreen.CREATE_GROUP -> CreateGroupScreen(model)
+        AppScreen.CREATE_GROUP -> CreateGroupScreen(model, onImportFile)
         AppScreen.GROUP_SETTINGS -> GroupSettingsScreen(model)
-        AppScreen.GROUP_SETS -> GroupSetsScreen(model)
+        AppScreen.GROUP_SETS -> GroupSetsScreen(model, onExportFile)
         AppScreen.CREATE_SET -> CreateSetScreen(model, onExportFile, onImportFile)
         AppScreen.SETTINGS -> SettingsScreen(model)
         AppScreen.PRACTICE -> PracticeScreen(
@@ -358,7 +389,7 @@ private fun EmptyHome(modifier: Modifier, onCreate: () -> Unit) {
         Text(
             "Add a group, then create learning sets inside it.",
             textAlign = TextAlign.Center,
-            color = Color.DarkGray,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(24.dp))
         Button(onClick = onCreate) { Text("+", fontSize = 26.sp) }
@@ -367,11 +398,21 @@ private fun EmptyHome(modifier: Modifier, onCreate: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CreateGroupScreen(model: AppViewModel) {
+private fun CreateGroupScreen(model: AppViewModel, onImportFile: () -> Unit) {
+    var showQrScanner by remember { mutableStateOf(false) }
     Scaffold(
         containerColor = PageColor,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { AppTopBar("Create group", model::cancelCreateGroup) },
+        topBar = {
+            AppTopBar("Create group", model::cancelCreateGroup, actions = {
+                TextButton(onClick = { showQrScanner = true }) {
+                    Icon(Icons.Default.QrCode2, contentDescription = "Import group from QR code")
+                }
+                TextButton(onClick = onImportFile) {
+                    DownloadIcon()
+                }
+            })
+        },
     ) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
@@ -405,14 +446,24 @@ private fun CreateGroupScreen(model: AppViewModel) {
             }
         }
     }
+    if (showQrScanner) {
+        QrImportDialog(
+            onDismiss = { showQrScanner = false },
+            onPayload = { payload ->
+                showQrScanner = false
+                model.importLearningObjectJson(payload)
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun GroupSetsScreen(model: AppViewModel) {
+private fun GroupSetsScreen(model: AppViewModel, onExportFile: (String) -> Unit) {
     val group = model.selectedGroup ?: return
     var showTimerDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
+    var showQrCode by remember { mutableStateOf(false) }
     Scaffold(
         containerColor = PageColor,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -423,6 +474,9 @@ private fun GroupSetsScreen(model: AppViewModel) {
                 }
                 TextButton(onClick = { showTimerDialog = true }) { Text("⏱ Timer") }
                 TextButton(onClick = model::openCreateSet) { Text("+", fontSize = 26.sp) }
+                TextButton(onClick = model::prepareGroupExport) {
+                    ShareIcon()
+                }
             })
         },
     ) { padding ->
@@ -481,6 +535,48 @@ private fun GroupSetsScreen(model: AppViewModel) {
         )
     }
     if (showHistoryDialog) TimerHistoryDialog(model = model, onDismiss = { showHistoryDialog = false })
+    if (model.showExportFilenameDialog) {
+        AlertDialog(
+            onDismissRequest = model::cancelExport,
+            containerColor = PageColor,
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Export learning set")
+                    TextButton(onClick = { showQrCode = true }) {
+                        Icon(Icons.Default.QrCode2, contentDescription = "Show QR code")
+                    }
+                }
+            },
+            text = {
+                OutlinedTextField(
+                    value = model.exportFilename,
+                    onValueChange = model::updateExportFilename,
+                    label = { Text("Filename") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                Button(onClick = { model.confirmExportFilename()?.let(onExportFile) }) {
+                    Text("Next")
+                }
+            },
+            dismissButton = { TextButton(onClick = model::cancelExport) { Text("Cancel") } },
+        )
+    }
+    if (showQrCode) {
+        model.exportJsonForQr?.let { json ->
+            QrCodeDialog(
+                json = json,
+                pageByteLimit = model.qrPageByteLimit,
+                onPageByteLimitSaved = model::saveQrPageByteLimit,
+                onDismissRequest = { showQrCode = false },
+            )
+        } ?: run { showQrCode = false }
+    }
 }
 
 @Composable
@@ -510,7 +606,7 @@ private fun LearningGroupCard(
             onLongClick = onLongClick,
         ),
         shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
     ) {
         Text(
@@ -595,7 +691,7 @@ private fun GroupSettingsScreen(model: AppViewModel) {
             dismissButton = {
                 TextButton(
                     colors = ButtonDefaults.textButtonColors(
-                        contentColor = Color(0xFF8B0000),
+                        contentColor = MaterialTheme.colorScheme.error,
                     ),
                     onClick = {
                         showDeleteConfirmation = false
@@ -624,7 +720,7 @@ private fun GroupSettingsScreen(model: AppViewModel) {
             },
             dismissButton = {
                 TextButton(
-                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF8B0000)),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     onClick = {
                         showFinalDeleteConfirmation = false
                         model.deleteEditingGroup()
@@ -727,7 +823,7 @@ private fun LearningSetCard(
             .fillMaxWidth()
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
     ) {
         Row(
@@ -740,7 +836,7 @@ private fun LearningSetCard(
                 Spacer(Modifier.height(5.dp))
                 Text(
                     "${set.cards.size} ${if (set.cards.size == 1) "card" else "cards"}",
-                    color = Color.DarkGray,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
@@ -902,7 +998,7 @@ private fun CreateSetScreen(
                             Text(
                                 "Keeps letters, numbers, spaces and apostrophes",
                                 fontSize = 13.sp,
-                                color = Color.DarkGray,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Switch(
@@ -957,7 +1053,7 @@ private fun CreateSetScreen(
                 }
                 Card(
                     modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -1027,7 +1123,7 @@ private fun CreateSetScreen(
             },
             dismissButton = {
                 TextButton(
-                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF8B0000)),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     onClick = {
                         showDeleteConfirmation = false
                         model.deleteEditingSet()
@@ -1110,14 +1206,19 @@ private fun CreateSetScreen(
 
     if (showQrCode) {
         model.exportJsonForQr?.let { json ->
-            QrCodeDialog(json = json, onDismissRequest = { showQrCode = false })
+            QrCodeDialog(
+                json = json,
+                pageByteLimit = model.qrPageByteLimit,
+                onPageByteLimitSaved = model::saveQrPageByteLimit,
+                onDismissRequest = { showQrCode = false },
+            )
         } ?: run { showQrCode = false }
     }
 
     if (showQrScanner) {
-        QrScannerDialog(
+        QrImportDialog(
             onDismiss = { showQrScanner = false },
-            onCodeRecognized = { payload ->
+            onPayload = { payload ->
                 showQrScanner = false
                 model.importJson(payload, invalidMessage = "Could not recognise QR code.")
             },
@@ -1165,7 +1266,7 @@ private fun LanguageDropdown(
             option.enginePackage.contains(searchQuery, ignoreCase = true)
     }
     Column {
-        Text(label, fontSize = 14.sp, color = Color.DarkGray)
+        Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(5.dp))
         Box(modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
@@ -1203,7 +1304,7 @@ private fun LanguageDropdown(
                     Text(
                         "No matching language",
                         modifier = Modifier.padding(16.dp),
-                        color = Color.DarkGray,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 matchingOptions.forEach { option ->
@@ -1284,11 +1385,11 @@ private fun PracticeScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("${model.practiceNumber} / ${model.practiceTotal}", color = Color.DarkGray)
+                Text("${model.practiceNumber} / ${model.practiceTotal}", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (model.timerIsArmed || model.showTimeUpDialog) {
                     Text(
                         "⏱ ${formatTimer(model.remainingTimerSeconds)}",
-                        color = Color.DarkGray,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -1502,7 +1603,7 @@ private fun WrongAnswerDialog(
                 Icon(
                     imageVector = Icons.Default.KeyboardArrowDown,
                     contentDescription = "Correct ${responseLabel.lowercase()}",
-                    tint = Color.DarkGray,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(28.dp),
                 )
                 Spacer(Modifier.height(8.dp))
@@ -1655,7 +1756,7 @@ private fun LeavePracticeDialog(onContinue: () -> Unit, onLeave: () -> Unit) {
 private fun TimeUpDialog(onAcknowledge: () -> Unit) {
     AlertDialog(
         onDismissRequest = {},
-        containerColor = Color(0xFFD4D4D4),
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -1803,7 +1904,7 @@ private fun TimerHistoryDialog(model: AppViewModel, onDismiss: () -> Unit) {
 private fun generateQrBitmap(content: String, size: Int = 800): Bitmap? = runCatching {
     val hints = mapOf(
         EncodeHintType.CHARACTER_SET to "UTF-8",
-        EncodeHintType.MARGIN to 1,
+        EncodeHintType.MARGIN to 4,
     )
     val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, size, size, hints)
     Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { bitmap ->
@@ -1822,43 +1923,166 @@ private fun generateQrBitmap(content: String, size: Int = 800): Bitmap? = runCat
 }.getOrNull()
 
 @Composable
-private fun QrCodeDialog(json: String, onDismissRequest: () -> Unit) {
-    val bitmap = remember(json) { generateQrBitmap(json) }
-    AlertDialog(
-        onDismissRequest = onDismissRequest,
-        containerColor = PageColor,
-        title = { Text("QR code") },
-        text = {
+private fun QrCodeDialog(
+    json: String,
+    pageByteLimit: Int,
+    onPageByteLimitSaved: (Int) -> Unit,
+    onDismissRequest: () -> Unit,
+) {
+    val pages = remember(json, pageByteLimit) { splitQrPayload(json, pageByteLimit) }
+    var page by remember(json, pageByteLimit) { mutableStateOf(0) }
+    var showSettings by remember { mutableStateOf(false) }
+    var byteLimitInput by remember(pageByteLimit) { mutableStateOf(pageByteLimit.toString()) }
+    var byteLimitError by remember { mutableStateOf<String?>(null) }
+    val bitmap = remember(pages, page) { pages.getOrNull(page)?.let { generateQrBitmap(it, 1100) } }
+    LaunchedEffect(pages, page) {
+        val payload = pages[page]
+        val header = if (payload.startsWith(QR_PAGE_PREFIX)) payload.split(':', limit = 5).take(4).joinToString(":") else "single"
+        Log.i("CardLearningQr", "Displaying page=${page + 1}/${pages.size} header=$header bytes=${payload.toByteArray(Charsets.UTF_8).size}")
+    }
+    Dialog(onDismissRequest = onDismissRequest, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = PageColor,
+        ) {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (bitmap == null) {
-                    Text(
-                        "This set is too large to encode in a QR code.",
-                        color = MaterialTheme.colorScheme.error,
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("QR code", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    IconButton(onClick = {
+                        byteLimitInput = pageByteLimit.toString()
+                        byteLimitError = null
+                        showSettings = true
+                    }) {
+                        Icon(Icons.Default.Settings, contentDescription = "QR code settings")
+                    }
+                }
+                if (pages.isEmpty() || bitmap == null) {
+                    Text("This set is too large to encode in a QR code.", color = MaterialTheme.colorScheme.error)
                 } else {
                     androidx.compose.foundation.Image(
                         bitmap = bitmap.asImageBitmap(),
-                        contentDescription = "Learning set QR code",
-                        modifier = Modifier.size(300.dp),
+                        contentDescription = "Learning set QR code, page ${page + 1} of ${pages.size}",
+                        modifier = Modifier.fillMaxWidth().aspectRatio(1f),
                     )
+                    if (pages.size > 1) Text("Page ${page + 1} of ${pages.size}")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = { page = (page - 1).coerceAtLeast(0) }, enabled = page > 0) {
+                            Text("Previous")
+                        }
+                        if (page < pages.lastIndex) {
+                            Button(onClick = { page++ }) { Text("Next") }
+                        } else {
+                            Button(onClick = onDismissRequest) { Text("Close") }
+                        }
+                    }
+                }
+                if (pages.isEmpty() || bitmap == null) {
+                    Button(onClick = onDismissRequest) { Text("Close") }
                 }
             }
-        },
-        confirmButton = {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Button(onClick = onDismissRequest) { Text("Close") }
+        }
+    }
+    if (showSettings) {
+        val saveAndClose = {
+            val value = byteLimitInput.toIntOrNull()
+            if (value == null || value !in 1..MAX_QR_PAGE_BYTE_LIMIT) {
+                byteLimitError = "Enter a whole number from 1 to $MAX_QR_PAGE_BYTE_LIMIT."
+            } else {
+                onPageByteLimitSaved(value)
+                showSettings = false
+                byteLimitError = null
             }
-        },
-    )
+        }
+        AlertDialog(
+            onDismissRequest = saveAndClose,
+            containerColor = PageColor,
+            title = { Text("QR page size") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("If scans often fail, lower this value. Lower values require more QR pages to complete the transfer.")
+                    OutlinedTextField(
+                        value = byteLimitInput,
+                        onValueChange = { input ->
+                            if (input.all { it in '0'..'9' }) {
+                                byteLimitInput = input
+                                byteLimitError = null
+                            }
+                        },
+                        label = { Text("Maximum UTF-8 bytes per page") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                    byteLimitError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = { Button(onClick = saveAndClose) { Text("OK") } },
+        )
+    }
+}
+
+@Composable
+private fun QrImportDialog(
+    onDismiss: () -> Unit,
+    onPayload: (String) -> Unit,
+) {
+    val collector = remember { QrTransferCollector { message -> Log.i("CardLearningQr", message) } }
+    var scanning by remember { mutableStateOf(true) }
+    var progress by remember { mutableStateOf<QrTransferProgress?>(null) }
+    var retryMessage by remember { mutableStateOf<String?>(null) }
+    if (scanning) {
+        QrScannerDialog(
+            onDismiss = onDismiss,
+            statusMessage = retryMessage,
+            onCodeRecognized = { value ->
+                val result = collector.accept(value)
+                if (result is QrTransferProgress.Invalid) {
+                    retryMessage = "${result.reason} Try scanning again."
+                    false
+                } else {
+                    retryMessage = null
+                    scanning = false
+                    progress = result
+                    (result as? QrTransferProgress.Complete)?.let { onPayload(it.payload) }
+                    true
+                }
+            },
+        )
+    } else {
+        val incomplete = progress as? QrTransferProgress.Incomplete
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            containerColor = PageColor,
+            title = { Text("Scan next QR code") },
+            text = {
+                Text(
+                    "${incomplete?.scanned ?: 0} of ${incomplete?.total ?: 0} pages scanned. Scan page ${incomplete?.nextPage ?: 1} to continue.",
+                )
+            },
+            confirmButton = {
+                Button(onClick = { scanning = true }) { Text("Scan next") }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        )
+    }
 }
 
 @Composable
 private fun QrScannerDialog(
     onDismiss: () -> Unit,
-    onCodeRecognized: (String) -> Unit,
+    statusMessage: String? = null,
+    onCodeRecognized: (String) -> Boolean,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -1882,7 +2106,7 @@ private fun QrScannerDialog(
             onDismissRequest = onDismiss,
             containerColor = PageColor,
             title = { Text("Camera permission required") },
-            text = { Text("Allow camera access to scan a learning-set QR code.") },
+            text = { Text("Allow camera access to scan a learning set or group QR code.") },
             confirmButton = {
                 Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
                     Text("Allow camera")
@@ -1895,8 +2119,28 @@ private fun QrScannerDialog(
 
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
     val scanEnabled = remember { AtomicBoolean(true) }
+    val disposed = remember { AtomicBoolean(false) }
+    val providerFuture = remember { ProcessCameraProvider.getInstance(context) }
+    val preview = remember { Preview.Builder().build() }
+    val analysis = remember {
+        ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
+    }
+    val latestOnCodeRecognized by rememberUpdatedState(onCodeRecognized)
+    val sessionId = remember { java.util.UUID.randomUUID().toString().take(8) }
     DisposableEffect(Unit) {
-        onDispose { cameraExecutor.shutdown() }
+        Log.i("CardLearningQr", "Scanner session=$sessionId opened")
+        onDispose {
+            disposed.set(true)
+            scanEnabled.set(false)
+            analysis.clearAnalyzer()
+            if (providerFuture.isDone) {
+                runCatching { providerFuture.get().unbind(preview, analysis) }.onFailure {
+                    Log.e("CardLearningQr", "Scanner session=$sessionId cleanup failed", it)
+                }
+            }
+            cameraExecutor.shutdown()
+            Log.i("CardLearningQr", "Scanner session=$sessionId disposed; camera unbound and analyzer cleared")
+        }
     }
     Dialog(
         onDismissRequest = onDismiss,
@@ -1908,36 +2152,45 @@ private fun QrScannerDialog(
                     factory = { viewContext ->
                         val previewView = PreviewView(viewContext)
                         previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
-                        val providerFuture = ProcessCameraProvider.getInstance(viewContext)
                         providerFuture.addListener({
+                            if (disposed.get()) return@addListener
                             runCatching {
                                 val provider = providerFuture.get()
-                                val preview = Preview.Builder().build().also {
-                                    it.surfaceProvider = previewView.surfaceProvider
-                                }
-                                val analysis = ImageAnalysis.Builder()
-                                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                                    .build()
+                                preview.surfaceProvider = previewView.surfaceProvider
                                 val reader = MultiFormatReader()
+                                var frameCount = 0
                                 analysis.setAnalyzer(cameraExecutor) { imageProxy ->
                                     try {
+                                        if (disposed.get() || !scanEnabled.get()) return@setAnalyzer
+                                        frameCount++
+                                        if (frameCount == 1 || frameCount % 120 == 0) {
+                                            Log.d("CardLearningQr", "Scanner session=$sessionId frames=$frameCount image=${imageProxy.width}x${imageProxy.height} rotation=${imageProxy.imageInfo.rotationDegrees}")
+                                        }
                                         val result = decodeQrFromImage(imageProxy, reader)
                                         if (result != null && scanEnabled.compareAndSet(true, false)) {
+                                            Log.i("CardLearningQr", "Scanner session=$sessionId decoded chars=${result.length} after frames=$frameCount")
                                             Handler(Looper.getMainLooper()).post {
-                                                onCodeRecognized(result)
+                                                if (!disposed.get() && !latestOnCodeRecognized(result)) {
+                                                    Log.i("CardLearningQr", "Scanner session=$sessionId page rejected; resuming camera scan")
+                                                    Handler(Looper.getMainLooper()).postDelayed({
+                                                        if (!disposed.get()) scanEnabled.set(true)
+                                                    }, 1000L)
+                                                }
                                             }
                                         }
+                                    } catch (error: Exception) {
+                                        Log.e("CardLearningQr", "Scanner session=$sessionId frame analysis failed", error)
                                     } finally {
                                         imageProxy.close()
                                     }
                                 }
-                                provider.unbindAll()
                                 provider.bindToLifecycle(
                                     lifecycleOwner,
                                     CameraSelector.DEFAULT_BACK_CAMERA,
                                     preview,
                                     analysis,
                                 )
+                                Log.i("CardLearningQr", "Scanner session=$sessionId camera bound")
                             }.onFailure { error ->
                                 Log.e("CardLearningQr", "Could not bind camera", error)
                             }
@@ -1951,7 +2204,7 @@ private fun QrScannerDialog(
                     modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
                 ) { Text("Close", color = Color.White) }
                 Text(
-                    "Point the camera at a learning-set QR code",
+                    statusMessage ?: "Point the camera at a learning set or group QR code",
                     modifier = Modifier.align(Alignment.BottomCenter).padding(24.dp),
                     color = Color.White,
                 )

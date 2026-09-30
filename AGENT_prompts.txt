@@ -223,3 +223,45 @@ The thing is that the normal speech recognition via the Google Keyboard (Gboard)
 -----
 Do it
 [Microphone problem sovled for Xiamo K20]
+
+-----
+We have a QR Code export. But what if the learning set is so large it doesn't fit into one QR code?
+First measure: Increase the modal showing the QR code so the QR code can handle more payload.
+Second measure: If the payload is above a certain threshold, introduce multi-page QR codes.
+My approach would be: Add a magic trailing character sequence that tells the reading app that the payload has to be concatenated. If that is recognized, the app tells the user to scan the next QR code.
+On the sharing phone, there is a "Next" button.
+Or is there a standard mechanism for multipage QR codes?
+
+-----
+I guess you have encapsulated that QR sharing/reading algoritm enough so that we can now use it to transfer entire groups of learning sets? If not, encapsulate accordingly. Then reuse that functionality.
+In the group screen where the card sets are listed, add a share button at the top right corner. The same way it is now the case when the user looks at set of cards.
+In the group creation screen, add a QR code symbol in the top right corner the same way it is now the case in the card set creation screen. This will be used to create a whole set of cards from the read QR code. After having read the code, open the group so that the user sees the imported set of cards for that group.
+
+-----
+That multi page scan does not work.
+Add logging so we can figure out what goes wrong or try to figure out from code analysis what's wrong.
+
+Also, currently it is not possible to have two sets with the same name. The import mechanism adds a "(2)", then "(3)", etc. even if they are in different groups. It should should be possible to have two sets with the same name but in different groups.
+
+-----
+OK that works. But I am not happy with the behavior of the QR scanner when it fails to scan a page. The process is cancelled. Instead, it should go back to the camera mode and try again.
+
+-----
+There is something wrong on one of my phones when the OS has turned into dark mode.
+The background stays bright but the font color of text input field becomes also bright so I cannot see any character.
+Fix it by introducing a dark theme that is activated when the OS has activated a dark theme.
+For this functionality, do not increase the OS version dependency but work with a fallback for older operating systems in case they do not yet support his feature.
+
+-----
+Now make the max QR_PAGE_BYTE user configurable. For that purpose, add a gear icon in the upper right corner of the QR code share modal. When the user presses it, open another overlaying modal that contains the value of QR_PAGE_BYTE. This value is taken from the database of the app. As user input, the app only accepts an integer. Either when the user taps besides the modal or on "OK", the app stores that value into the DB and reloads the QR code in case the user changed tha value from what it was before. Then, the QR code share process continues normally.
+
+In that QR page size modal, under the title add a text: "If the person scanning your QR codes frequently encounters problems, decrease this number. However, the lower it is, the more pages they will need to scan.". Improve the sentence or wording if you think it can be written in a better or more idiomatic fashion.
+
+-----
+When the user presses the share button for a a group of card sets, first open the dialog that is equal to "Export learning set" with a given predifined filename: "<name of group>.cl" and the QR code in the top right corner of the modal.
+
+-----
+In the top right corner of the group creation modal, add that download-like icon as a button to open the file dialog to pick a .cl file that will be imported. Exactly the way it is done for the card set. I suggest you make the file importer flexible so that it can import both types of objects: goups and card sets.
+
+-----
+Set the default value of the QR page size to 1300. Do not add an extra database migration for that. Just change the default value. The existing apps keep what they have configured.

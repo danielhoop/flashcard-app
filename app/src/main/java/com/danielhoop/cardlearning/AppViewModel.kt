@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ContentResolver
 import android.net.Uri
 import android.os.SystemClock
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +54,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var repeatSetWhenNoMistakes by mutableStateOf(false)
         private set
     var showCorrectResult by mutableStateOf(false)
+        private set
+    var qrPageByteLimit by mutableIntStateOf(DEFAULT_QR_PAGE_BYTE_LIMIT)
         private set
     var repeatMistakesCount by mutableIntStateOf(DEFAULT_REPEAT_MISTAKES_COUNT)
         private set
@@ -106,6 +109,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var exportJson: String? = null
     val exportJsonForQr: String?
         get() = exportJson
+
+    fun groupJsonForQr(): String? {
+        val group = selectedGroup ?: return null
+        return JSONObject().apply {
+            put("type", "group")
+            put("n", group.name)
+            put("sets", JSONArray().apply {
+                sortedSets.forEach { set -> put(JSONObject(setToJson(set))) }
+            })
+        }.toString()
+    }
+
+    fun prepareGroupExport() {
+        val group = selectedGroup ?: return
+        exportJson = groupJsonForQr() ?: return
+        exportFilename = safeExportFilename(group.name)
+        showExportFilenameDialog = true
+    }
 
     var activeSet by mutableStateOf<LearningSet?>(null)
         private set
@@ -165,9 +186,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 val savedMinutes = database.loadTimerMinutes()
-                Triple(database.loadGroups(), savedMinutes, database.loadPracticeSettings())
+                Triple(
+                    database.loadGroups() to database.loadQrPageByteLimit(),
+                    savedMinutes,
+                    database.loadPracticeSettings(),
+                )
             }
-            groups = loaded.first
+            groups = loaded.first.first
+            qrPageByteLimit = loaded.first.second
             loaded.second?.let { minutes ->
                 timerMinutes = minutes
                 remainingTimerMillis = minutes * 60_000L
@@ -190,6 +216,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             savedDefaultAnswerLanguageTag = loaded.third.defaultAnswerLanguageTag
             savedDefaultAnswerTtsEngine = loaded.third.defaultAnswerTtsEngine
             isLoading = false
+        }
+    }
+
+    fun saveQrPageByteLimit(value: Int) {
+        if (value !in 1..MAX_QR_PAGE_BYTE_LIMIT) return
+        qrPageByteLimit = value
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { database.saveQrPageByteLimit(value) }
+                .onFailure { Log.e("CardLearningQr", "Could not save QR page byte limit", it) }
         }
     }
 
@@ -311,6 +346,98 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         groupCreationError = null
         screen = AppScreen.HOME
     }
+
+    fun importLearningObjectJson(json: String) {
+        val root = runCatching { JSONObject(json) }.getOrElse {
+            groupCreationError = "Could not recognise this .cl file."
+            Log.e("CardLearningImport", "Could not parse learning object JSON", it)
+            return
+        }
+        when {
+            root.optString("type") == "group" -> importGroupJson(json)
+            root.has("c") && root.has("n") -> {
+                val groupJson = JSONObject().apply {
+                    put("type", "group")
+                    put("n", root.optString("n").trim().ifEmpty { "Imported group" })
+                    put("sets", JSONArray().put(root))
+                }
+                importGroupJson(groupJson.toString())
+            }
+            else -> {
+                groupCreationError = "This file does not contain a learning group or set."
+            }
+        }
+    }
+
+    fun importGroupJson(json: String) {
+        if (isCreatingGroup) return
+        Log.i("CardLearningQr", "Parsing group payload bytes=${json.toByteArray(Charsets.UTF_8).size}")
+        val imported = runCatching {
+            val root = JSONObject(json)
+            require(root.getString("type") == "group")
+            val importedSets = root.getJSONArray("sets").let { array ->
+                buildList {
+                    for (index in 0 until array.length()) {
+                        val set = array.getJSONObject(index)
+                        val cards = set.getJSONArray("c")
+                        val questionLanguage = languageFromTag(set.getString("ql"))
+                        val answerLanguage = languageFromTag(set.getString("al"))
+                        add(
+                            LearningSet(
+                                id = index.toLong(),
+                                name = set.getString("n").trim().ifEmpty { "Imported set" },
+                                questionLanguageTag = questionLanguage.languageTag,
+                                questionTtsEngine = questionLanguage.enginePackage,
+                                answerLanguageTag = answerLanguage.languageTag,
+                                answerTtsEngine = answerLanguage.enginePackage,
+                                tolerancePercent = set.getInt("t").coerceIn(0, 100),
+                                ignoreCase = set.getBoolean("i"),
+                                stripNonAlphanumeric = set.getBoolean("s"),
+                                swapQuestionAndAnswer = set.getBoolean("x"),
+                                cards = buildList {
+                                    for (cardIndex in 0 until cards.length()) {
+                                        val card = cards.getJSONArray(cardIndex)
+                                        add(LearningCard(cardIndex.toLong(), card.getString(0), card.getString(1)))
+                                    }
+                                },
+                                lastErrorCount = null,
+                            ),
+                        )
+                    }
+                }
+            }
+            root.getString("n").trim().ifEmpty { "Imported group" } to importedSets
+        }.getOrElse {
+            Log.e("CardLearningQr", "Group payload parsing failed", it)
+            groupCreationError = "Could not recognise group QR code."
+            return
+        }
+        isCreatingGroup = true
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val groupId = database.importGroup(imported.first, imported.second)
+                    database.loadGroups() to (groupId to database.loadSets(groupId))
+                }
+            }
+            result.onSuccess { (loadedGroups, groupData) ->
+                groups = loadedGroups
+                selectedGroup = loadedGroups.first { it.id == groupData.first }
+                sets = groupData.second
+                groupCreationError = null
+                screen = AppScreen.GROUP_SETS
+                Log.i("CardLearningQr", "Group import complete groupId=${groupData.first} sets=${groupData.second.size}")
+            }.onFailure {
+                Log.e("CardLearningQr", "Group persistence failed", it)
+                groupCreationError = "The group could not be imported. Please try again."
+            }
+            isCreatingGroup = false
+        }
+    }
+
+    private fun languageFromTag(tag: String): LanguageOption = availableLanguages.firstOrNull {
+        it.languageTag.equals(tag, ignoreCase = true)
+    } ?: availableLanguages.first()
 
     fun openEditGroup(group: LearningGroup) {
         editingGroupId = group.id
@@ -647,6 +774,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importJson(json: String, invalidMessage: String? = null) {
+        Log.i("CardLearningQr", "Parsing set payload bytes=${json.toByteArray(Charsets.UTF_8).size}")
         val result = runCatching {
             val root = JSONObject(json)
             val importedCards = root.getJSONArray("c").let { array ->
@@ -686,6 +814,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             screen = AppScreen.CREATE_SET
         }
         result.onFailure { error ->
+            Log.e("CardLearningQr", "Set payload parsing failed", error)
             creationError = invalidMessage ?: "Import failed: ${error.message ?: "invalid .cl file"}"
         }
     }

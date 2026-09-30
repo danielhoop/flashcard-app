@@ -15,7 +15,7 @@ class LearningDatabase(context: Context) :
             CREATE TABLE learning_set (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 group_id INTEGER NOT NULL,
-                name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                name TEXT NOT NULL COLLATE NOCASE,
                 question_language_tag TEXT NOT NULL,
                 question_tts_engine TEXT NOT NULL,
                 answer_language_tag TEXT NOT NULL,
@@ -25,7 +25,8 @@ class LearningDatabase(context: Context) :
                 strip_non_alphanumeric INTEGER NOT NULL DEFAULT 1,
                 swap_question_answer INTEGER NOT NULL DEFAULT 0,
                 last_error_count INTEGER,
-                FOREIGN KEY(group_id) REFERENCES learning_group(id) ON DELETE CASCADE
+                FOREIGN KEY(group_id) REFERENCES learning_group(id) ON DELETE CASCADE,
+                UNIQUE(group_id, name)
             )
             """.trimIndent(),
         )
@@ -69,14 +70,14 @@ class LearningDatabase(context: Context) :
     }
 
     override fun onUpgrade(database: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) {
+        if (oldVersion < 2 && !hasColumn(database, "learning_set", "show_correct_result")) {
             database.execSQL(
                 "ALTER TABLE learning_set ADD COLUMN show_correct_result INTEGER NOT NULL DEFAULT 0",
             )
         }
         if (oldVersion < 3) createPracticeSettingsTable(database)
         if (oldVersion < 4) {
-            if (oldVersion >= 3) {
+            if (oldVersion >= 3 && !hasColumn(database, "practice_settings", "show_correct_result")) {
                 database.execSQL(
                     "ALTER TABLE practice_settings ADD COLUMN show_correct_result INTEGER NOT NULL DEFAULT 0",
                 )
@@ -85,12 +86,19 @@ class LearningDatabase(context: Context) :
             removeShowCorrectResultFromLearningSets(database)
         }
         if (oldVersion < 5) {
-            database.execSQL("ALTER TABLE practice_settings ADD COLUMN default_question_language_tag TEXT NOT NULL DEFAULT ''")
-            database.execSQL("ALTER TABLE practice_settings ADD COLUMN default_question_tts_engine TEXT NOT NULL DEFAULT ''")
-            database.execSQL("ALTER TABLE practice_settings ADD COLUMN default_answer_language_tag TEXT NOT NULL DEFAULT ''")
-            database.execSQL("ALTER TABLE practice_settings ADD COLUMN default_answer_tts_engine TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing(database, "practice_settings", "default_question_language_tag", "TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing(database, "practice_settings", "default_question_tts_engine", "TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing(database, "practice_settings", "default_answer_language_tag", "TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing(database, "practice_settings", "default_answer_tts_engine", "TEXT NOT NULL DEFAULT ''")
         }
         if (oldVersion < 6) migrateSetsToGroups(database)
+        if (oldVersion < 7) migrateSetNamesToGroups(database)
+        if (oldVersion < 8) addColumnIfMissing(
+            database,
+            "practice_settings",
+            "qr_page_byte_limit",
+            "INTEGER NOT NULL DEFAULT $DEFAULT_QR_PAGE_BYTE_LIMIT",
+        )
     }
 
     fun loadGroups(): List<LearningGroup> = readableDatabase.query(
@@ -114,6 +122,70 @@ class LearningDatabase(context: Context) :
         null,
         ContentValues().apply { put("name", name) },
     )
+
+    fun importGroup(name: String, sets: List<LearningSet>): Long {
+        val database = writableDatabase
+        database.beginTransaction()
+        try {
+            fun uniqueName(table: String, requested: String, groupId: Long? = null): String {
+                val base = requested.trim().ifEmpty { "Imported" }
+                var candidate = base
+                var suffix = 2
+                while (database.query(
+                        table,
+                        arrayOf("id"),
+                        if (groupId == null) "name = ? COLLATE NOCASE" else "name = ? COLLATE NOCASE AND group_id = ?",
+                        if (groupId == null) arrayOf(candidate) else arrayOf(candidate, groupId.toString()),
+                        null,
+                        null,
+                        null,
+                        "1",
+                    ).use { it.moveToFirst() }
+                ) {
+                    candidate = "$base ($suffix)"
+                    suffix++
+                }
+                return candidate
+            }
+
+            val groupId = database.insertOrThrow(
+                "learning_group",
+                null,
+                ContentValues().apply { put("name", uniqueName("learning_group", name)) },
+            )
+            sets.forEach { set ->
+                val values = ContentValues().apply {
+                    put("group_id", groupId)
+                    put("name", uniqueName("learning_set", set.name, groupId))
+                    put("question_language_tag", set.questionLanguageTag)
+                    put("question_tts_engine", set.questionTtsEngine)
+                    put("answer_language_tag", set.answerLanguageTag)
+                    put("answer_tts_engine", set.answerTtsEngine)
+                    put("tolerance_percent", set.tolerancePercent)
+                    put("ignore_case", set.ignoreCase)
+                    put("strip_non_alphanumeric", set.stripNonAlphanumeric)
+                    put("swap_question_answer", set.swapQuestionAndAnswer)
+                }
+                val setId = database.insertOrThrow("learning_set", null, values)
+                set.cards.forEachIndexed { index, card ->
+                    database.insertOrThrow(
+                        "learning_card",
+                        null,
+                        ContentValues().apply {
+                            put("set_id", setId)
+                            put("position", index)
+                            put("question", card.question)
+                            put("answer", card.answer)
+                        },
+                    )
+                }
+            }
+            database.setTransactionSuccessful()
+            return groupId
+        } finally {
+            database.endTransaction()
+        }
+    }
 
     fun updateGroup(groupId: Long, name: String) {
         val updated = writableDatabase.update(
@@ -291,12 +363,51 @@ class LearningDatabase(context: Context) :
             put("default_answer_language_tag", settings.defaultAnswerLanguageTag)
             put("default_answer_tts_engine", settings.defaultAnswerTtsEngine)
         }
-        writableDatabase.insertWithOnConflict(
+        val database = writableDatabase
+        val updated = database.update(
             "practice_settings",
-            null,
             values,
-            SQLiteDatabase.CONFLICT_REPLACE,
+            "id = ?",
+            arrayOf(PRACTICE_SETTINGS_ROW_ID.toString()),
         )
+        if (updated == 0) database.insertOrThrow("practice_settings", null, values)
+    }
+
+    fun loadQrPageByteLimit(): Int = readableDatabase.query(
+        "practice_settings",
+        arrayOf("qr_page_byte_limit"),
+        "id = ?",
+        arrayOf(PRACTICE_SETTINGS_ROW_ID.toString()),
+        null,
+        null,
+        null,
+    ).use { cursor ->
+        if (cursor.moveToFirst()) {
+            cursor.getInt(0).coerceIn(1, MAX_QR_PAGE_BYTE_LIMIT)
+        } else {
+            DEFAULT_QR_PAGE_BYTE_LIMIT
+        }
+    }
+
+    fun saveQrPageByteLimit(value: Int) {
+        require(value in 1..MAX_QR_PAGE_BYTE_LIMIT)
+        val database = writableDatabase
+        val updated = database.update(
+            "practice_settings",
+            ContentValues().apply { put("qr_page_byte_limit", value) },
+            "id = ?",
+            arrayOf(PRACTICE_SETTINGS_ROW_ID.toString()),
+        )
+        if (updated == 0) {
+            database.insertOrThrow(
+                "practice_settings",
+                null,
+                ContentValues().apply {
+                    put("id", PRACTICE_SETTINGS_ROW_ID)
+                    put("qr_page_byte_limit", value)
+                },
+            )
+        }
     }
 
     fun loadPracticeSettings(): PracticeSettings = readableDatabase.query(
@@ -410,7 +521,8 @@ class LearningDatabase(context: Context) :
                 default_question_language_tag TEXT NOT NULL DEFAULT '',
                 default_question_tts_engine TEXT NOT NULL DEFAULT '',
                 default_answer_language_tag TEXT NOT NULL DEFAULT '',
-                default_answer_tts_engine TEXT NOT NULL DEFAULT ''
+                default_answer_tts_engine TEXT NOT NULL DEFAULT '',
+                qr_page_byte_limit INTEGER NOT NULL DEFAULT $DEFAULT_QR_PAGE_BYTE_LIMIT
             )
             """.trimIndent(),
         )
@@ -425,6 +537,27 @@ class LearningDatabase(context: Context) :
             )
             """.trimIndent(),
         )
+    }
+
+    private fun hasColumn(database: SQLiteDatabase, table: String, column: String): Boolean =
+        database.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+            val nameIndex = cursor.getColumnIndexOrThrow("name")
+            var found = false
+            while (cursor.moveToNext()) {
+                if (cursor.getString(nameIndex) == column) found = true
+            }
+            found
+        }
+
+    private fun addColumnIfMissing(
+        database: SQLiteDatabase,
+        table: String,
+        column: String,
+        definition: String,
+    ) {
+        if (!hasColumn(database, table, column)) {
+            database.execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
+        }
     }
 
     private fun migrateSetsToGroups(database: SQLiteDatabase) {
@@ -490,6 +623,64 @@ class LearningDatabase(context: Context) :
         )
         database.execSQL("DROP TABLE learning_card_before_v6")
         database.execSQL("DROP TABLE learning_set_before_v6")
+    }
+
+    private fun migrateSetNamesToGroups(database: SQLiteDatabase) {
+        database.execSQL("ALTER TABLE learning_card RENAME TO learning_card_before_v7")
+        database.execSQL("ALTER TABLE learning_set RENAME TO learning_set_before_v7")
+        database.execSQL(
+            """
+            CREATE TABLE learning_set (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                group_id INTEGER NOT NULL,
+                name TEXT NOT NULL COLLATE NOCASE,
+                question_language_tag TEXT NOT NULL,
+                question_tts_engine TEXT NOT NULL,
+                answer_language_tag TEXT NOT NULL,
+                answer_tts_engine TEXT NOT NULL,
+                tolerance_percent INTEGER NOT NULL,
+                ignore_case INTEGER NOT NULL,
+                strip_non_alphanumeric INTEGER NOT NULL DEFAULT 1,
+                swap_question_answer INTEGER NOT NULL DEFAULT 0,
+                last_error_count INTEGER,
+                FOREIGN KEY(group_id) REFERENCES learning_group(id) ON DELETE CASCADE,
+                UNIQUE(group_id, name)
+            )
+            """.trimIndent(),
+        )
+        database.execSQL(
+            """
+            INSERT INTO learning_set (
+                id, group_id, name, question_language_tag, question_tts_engine,
+                answer_language_tag, answer_tts_engine, tolerance_percent, ignore_case,
+                strip_non_alphanumeric, swap_question_answer, last_error_count
+            )
+            SELECT id, group_id, name, question_language_tag, question_tts_engine,
+                answer_language_tag, answer_tts_engine, tolerance_percent, ignore_case,
+                strip_non_alphanumeric, swap_question_answer, last_error_count
+            FROM learning_set_before_v7
+            """.trimIndent(),
+        )
+        database.execSQL(
+            """
+            CREATE TABLE learning_card (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                set_id INTEGER NOT NULL,
+                position INTEGER NOT NULL,
+                question TEXT NOT NULL,
+                answer TEXT NOT NULL,
+                FOREIGN KEY(set_id) REFERENCES learning_set(id) ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+        database.execSQL(
+            """
+            INSERT INTO learning_card (id, set_id, position, question, answer)
+            SELECT id, set_id, position, question, answer FROM learning_card_before_v7
+            """.trimIndent(),
+        )
+        database.execSQL("DROP TABLE learning_card_before_v7")
+        database.execSQL("DROP TABLE learning_set_before_v7")
     }
 
     private fun removeShowCorrectResultFromLearningSets(database: SQLiteDatabase) {
@@ -571,7 +762,7 @@ class LearningDatabase(context: Context) :
 
     private companion object {
         const val DATABASE_NAME = "card_learning.db"
-        const val DATABASE_VERSION = 6
+        const val DATABASE_VERSION = 8
         const val TIMER_ROW_ID = 1
         const val PRACTICE_SETTINGS_ROW_ID = 1
     }
