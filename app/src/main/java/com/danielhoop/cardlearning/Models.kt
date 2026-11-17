@@ -9,7 +9,11 @@ data class LearningCard(
 data class LearningGroup(
     val id: Long,
     val name: String,
+    val ocrRules: List<OcrRemovalRule> = emptyList(),
+    val setSortMode: Int = 0,
 )
+
+data class OcrRemovalRule(val text: String = "", val regex: Boolean = false, val matchCase: Boolean = false)
 
 data class LearningSet(
     val id: Long,
@@ -24,6 +28,8 @@ data class LearningSet(
     val swapQuestionAndAnswer: Boolean,
     val cards: List<LearningCard>,
     val lastErrorCount: Int?,
+    val learnMode: Boolean = false,
+    val manualPosition: Int = 0,
 )
 
 data class LanguageOption(
@@ -44,7 +50,13 @@ data class TimerHistoryEntry(
     val durationMinutes: Int,
     val correctAnswers: Int,
     val answerCount: Int,
+    val elapsedMillis: Long = durationMinutes * 60_000L,
 )
+
+data class ClockProgress(val minutes: Int, val remainingMillis: Long, val elapsedMillis: Long, val mode: Int, val answerCount: Int, val correctAnswers: Int)
+
+internal fun activeClockElapsed(now: Long, lastTick: Long, activeUntil: Long, learnMode: Boolean): Long =
+    if (learnMode || activeUntil <= lastTick) 0L else (minOf(now, activeUntil) - lastTick).coerceAtLeast(0L)
 
 data class PracticeSettings(
     val showCorrectResult: Boolean,

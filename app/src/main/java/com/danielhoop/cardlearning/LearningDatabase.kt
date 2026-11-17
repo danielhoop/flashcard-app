@@ -4,6 +4,20 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONArray
+import org.json.JSONObject
+
+private fun encodeOcrRules(rules: List<OcrRemovalRule>): String = JSONArray().apply {
+    rules.forEach { rule -> put(JSONObject().put("text", rule.text).put("regex", rule.regex).put("matchCase", rule.matchCase)) }
+}.toString()
+
+private fun decodeOcrRules(json: String): List<OcrRemovalRule> {
+    val array = JSONArray(json)
+    return (0 until array.length()).map { index ->
+        val rule = array.getJSONObject(index)
+        OcrRemovalRule(rule.getString("text"), rule.optBoolean("regex"), rule.optBoolean("matchCase"))
+    }
+}
 
 class LearningDatabase(context: Context) :
     SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
@@ -24,6 +38,8 @@ class LearningDatabase(context: Context) :
                 ignore_case INTEGER NOT NULL,
                 strip_non_alphanumeric INTEGER NOT NULL DEFAULT 1,
                 swap_question_answer INTEGER NOT NULL DEFAULT 0,
+                learn_mode INTEGER NOT NULL DEFAULT 0,
+                manual_position INTEGER NOT NULL DEFAULT 0,
                 last_error_count INTEGER,
                 FOREIGN KEY(group_id) REFERENCES learning_group(id) ON DELETE CASCADE,
                 UNIQUE(group_id, name)
@@ -58,10 +74,12 @@ class LearningDatabase(context: Context) :
                 duration_minutes INTEGER NOT NULL,
                 correct_answers INTEGER NOT NULL,
                 answer_count INTEGER NOT NULL
+                , elapsed_millis INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
         )
         createPracticeSettingsTable(database)
+        createClockStateTable(database)
     }
 
     override fun onConfigure(database: SQLiteDatabase) {
@@ -99,11 +117,42 @@ class LearningDatabase(context: Context) :
             "qr_page_byte_limit",
             "INTEGER NOT NULL DEFAULT $DEFAULT_QR_PAGE_BYTE_LIMIT",
         )
+        if (oldVersion < 9) addColumnIfMissing(database, "learning_group", "ocr_remove_text", "TEXT NOT NULL DEFAULT ''")
+        if (oldVersion < 9) addColumnIfMissing(database, "learning_group", "ocr_regex", "INTEGER NOT NULL DEFAULT 0")
+        if (oldVersion < 9) addColumnIfMissing(database, "learning_group", "ocr_match_case", "INTEGER NOT NULL DEFAULT 0")
+        if (oldVersion < 10) {
+            addColumnIfMissing(database, "learning_group", "ocr_rules", "TEXT NOT NULL DEFAULT '[]'")
+            database.query("learning_group", arrayOf("id", "ocr_remove_text", "ocr_regex", "ocr_match_case"), null, null, null, null, null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val rules = cursor.getString(1).lineSequence().filter { it.isNotEmpty() }
+                        .map { OcrRemovalRule(it, cursor.getInt(2) != 0, cursor.getInt(3) != 0) }.toList()
+                    database.update("learning_group", ContentValues().apply { put("ocr_rules", encodeOcrRules(rules)) }, "id = ?", arrayOf(cursor.getLong(0).toString()))
+                }
+            }
+        }
+        if (oldVersion < 11) addColumnIfMissing(database, "learning_set", "learn_mode", "INTEGER NOT NULL DEFAULT 0")
+        if (oldVersion < 12) {
+            createClockStateTable(database)
+            addColumnIfMissing(database, "timer_history", "elapsed_millis", "INTEGER NOT NULL DEFAULT 0")
+            database.execSQL("UPDATE timer_history SET elapsed_millis = duration_minutes * 60000")
+        }
+        if (oldVersion < 13) {
+            addColumnIfMissing(database, "learning_set", "manual_position", "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing(database, "learning_group", "set_sort_mode", "INTEGER NOT NULL DEFAULT 0")
+            database.execSQL("""
+                UPDATE learning_set SET manual_position = (
+                    SELECT COUNT(*) FROM learning_set AS other
+                    WHERE other.group_id = learning_set.group_id AND
+                        (other.name COLLATE NOCASE < learning_set.name COLLATE NOCASE OR
+                         (other.name COLLATE NOCASE = learning_set.name COLLATE NOCASE AND other.id < learning_set.id))
+                )
+            """.trimIndent())
+        }
     }
 
     fun loadGroups(): List<LearningGroup> = readableDatabase.query(
         "learning_group",
-        arrayOf("id", "name"),
+        arrayOf("id", "name", "ocr_rules", "set_sort_mode"),
         null,
         null,
         null,
@@ -112,7 +161,7 @@ class LearningDatabase(context: Context) :
     ).use { cursor ->
         buildList {
             while (cursor.moveToNext()) {
-                add(LearningGroup(cursor.getLong(0), cursor.getString(1)))
+                add(LearningGroup(cursor.getLong(0), cursor.getString(1), decodeOcrRules(cursor.getString(2)), cursor.getInt(3)))
             }
         }
     }
@@ -153,7 +202,7 @@ class LearningDatabase(context: Context) :
                 null,
                 ContentValues().apply { put("name", uniqueName("learning_group", name)) },
             )
-            sets.forEach { set ->
+            sets.forEachIndexed { position, set ->
                 val values = ContentValues().apply {
                     put("group_id", groupId)
                     put("name", uniqueName("learning_set", set.name, groupId))
@@ -165,6 +214,8 @@ class LearningDatabase(context: Context) :
                     put("ignore_case", set.ignoreCase)
                     put("strip_non_alphanumeric", set.stripNonAlphanumeric)
                     put("swap_question_answer", set.swapQuestionAndAnswer)
+                    put("learn_mode", set.learnMode)
+                    put("manual_position", position)
                 }
                 val setId = database.insertOrThrow("learning_set", null, values)
                 set.cards.forEachIndexed { index, card ->
@@ -187,10 +238,10 @@ class LearningDatabase(context: Context) :
         }
     }
 
-    fun updateGroup(groupId: Long, name: String) {
+    fun updateGroup(groupId: Long, name: String, rules: List<OcrRemovalRule>) {
         val updated = writableDatabase.update(
             "learning_group",
-            ContentValues().apply { put("name", name) },
+            ContentValues().apply { put("name", name); put("ocr_rules", encodeOcrRules(rules)) },
             "id = ?",
             arrayOf(groupId.toString()),
         )
@@ -209,13 +260,13 @@ class LearningDatabase(context: Context) :
                 "id", "name", "question_language_tag", "question_tts_engine",
                 "answer_language_tag", "answer_tts_engine", "tolerance_percent",
                 "ignore_case", "strip_non_alphanumeric", "swap_question_answer",
-                "last_error_count",
+                "last_error_count", "learn_mode", "manual_position",
             ),
             "group_id = ?",
             arrayOf(groupId.toString()),
             null,
             null,
-            "name COLLATE NOCASE ASC",
+            "manual_position ASC, id ASC",
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
@@ -249,6 +300,8 @@ class LearningDatabase(context: Context) :
                             swapQuestionAndAnswer = cursor.getInt(
                                 cursor.getColumnIndexOrThrow("swap_question_answer"),
                             ) != 0,
+                            learnMode = cursor.getInt(cursor.getColumnIndexOrThrow("learn_mode")) != 0,
+                            manualPosition = cursor.getInt(cursor.getColumnIndexOrThrow("manual_position")),
                             cards = cardsBySet[id].orEmpty().map { it.second },
                             lastErrorCount = if (cursor.isNull(errorColumn)) {
                                 null
@@ -272,6 +325,7 @@ class LearningDatabase(context: Context) :
         ignoreCase: Boolean,
         stripNonAlphanumeric: Boolean,
         swapQuestionAndAnswer: Boolean,
+        learnMode: Boolean,
         cards: List<Pair<String, String>>,
     ) {
         val database = writableDatabase
@@ -288,6 +342,11 @@ class LearningDatabase(context: Context) :
                 put("ignore_case", ignoreCase)
                 put("strip_non_alphanumeric", stripNonAlphanumeric)
                 put("swap_question_answer", swapQuestionAndAnswer)
+                put("learn_mode", learnMode)
+                if (setId == null) {
+                    val position = database.rawQuery("SELECT COALESCE(MAX(manual_position), -1) + 1 FROM learning_set WHERE group_id = ?", arrayOf(groupId.toString())).use { c -> c.moveToFirst(); c.getInt(0) }
+                    put("manual_position", position)
+                }
             }
             val savedSetId = if (setId == null) {
                 database.insertOrThrow("learning_set", null, setValues)
@@ -326,6 +385,21 @@ class LearningDatabase(context: Context) :
         writableDatabase.delete("learning_set", "id = ?", arrayOf(setId.toString()))
     }
 
+    fun saveSetSortMode(groupId: Long, mode: Int) {
+        writableDatabase.update("learning_group", ContentValues().apply { put("set_sort_mode", mode) }, "id = ?", arrayOf(groupId.toString()))
+    }
+
+    fun saveManualSetOrder(groupId: Long, ids: List<Long>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            ids.forEachIndexed { position, id ->
+                db.update("learning_set", ContentValues().apply { put("manual_position", position) }, "id = ? AND group_id = ?", arrayOf(id.toString(), groupId.toString()))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
     fun saveTimerMinutes(minutes: Int) {
         val values = ContentValues().apply {
             put("id", TIMER_ROW_ID)
@@ -337,6 +411,23 @@ class LearningDatabase(context: Context) :
             values,
             SQLiteDatabase.CONFLICT_REPLACE,
         )
+    }
+
+    private fun createClockStateTable(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS clock_state (id INTEGER PRIMARY KEY, minutes INTEGER NOT NULL, remaining_millis INTEGER NOT NULL, elapsed_millis INTEGER NOT NULL, mode INTEGER NOT NULL, answer_count INTEGER NOT NULL, correct_answers INTEGER NOT NULL)")
+    }
+
+    fun saveClockProgress(state: ClockProgress) {
+        val values = ContentValues().apply {
+            put("id", 1); put("minutes", state.minutes); put("remaining_millis", state.remainingMillis)
+            put("elapsed_millis", state.elapsedMillis); put("mode", state.mode)
+            put("answer_count", state.answerCount); put("correct_answers", state.correctAnswers)
+        }
+        writableDatabase.insertWithOnConflict("clock_state", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun loadClockProgress(): ClockProgress? = readableDatabase.query("clock_state", arrayOf("minutes", "remaining_millis", "elapsed_millis", "mode", "answer_count", "correct_answers"), "id = 1", null, null, null, null).use { c ->
+        if (c.moveToFirst()) ClockProgress(c.getInt(0), c.getLong(1), c.getLong(2), c.getInt(3), c.getInt(4), c.getInt(5)) else null
     }
 
     fun loadTimerMinutes(): Int? = readableDatabase.query(
@@ -454,19 +545,21 @@ class LearningDatabase(context: Context) :
         durationMinutes: Int,
         correctAnswers: Int,
         answerCount: Int,
+        elapsedMillis: Long,
     ) {
         val values = ContentValues().apply {
             put("finished_at", finishedAtMillis)
             put("duration_minutes", durationMinutes)
             put("correct_answers", correctAnswers)
             put("answer_count", answerCount)
+            put("elapsed_millis", elapsedMillis)
         }
         writableDatabase.insertOrThrow("timer_history", null, values)
     }
 
     fun loadTimerHistory(): List<TimerHistoryEntry> = readableDatabase.query(
         "timer_history",
-        arrayOf("id", "finished_at", "duration_minutes", "correct_answers", "answer_count"),
+        arrayOf("id", "finished_at", "duration_minutes", "correct_answers", "answer_count", "elapsed_millis"),
         null,
         null,
         null,
@@ -482,6 +575,7 @@ class LearningDatabase(context: Context) :
                         durationMinutes = cursor.getInt(2),
                         correctAnswers = cursor.getInt(3),
                         answerCount = cursor.getInt(4),
+                        elapsedMillis = cursor.getLong(5),
                     ),
                 )
             }
@@ -533,7 +627,12 @@ class LearningDatabase(context: Context) :
             """
             CREATE TABLE IF NOT EXISTS learning_group (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL COLLATE NOCASE UNIQUE
+                name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                ocr_remove_text TEXT NOT NULL DEFAULT '',
+                ocr_regex INTEGER NOT NULL DEFAULT 0,
+                ocr_match_case INTEGER NOT NULL DEFAULT 0,
+                ocr_rules TEXT NOT NULL DEFAULT '[]',
+                set_sort_mode INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
         )
@@ -762,7 +861,7 @@ class LearningDatabase(context: Context) :
 
     private companion object {
         const val DATABASE_NAME = "card_learning.db"
-        const val DATABASE_VERSION = 8
+        const val DATABASE_VERSION = 13
         const val TIMER_ROW_ID = 1
         const val PRACTICE_SETTINGS_ROW_ID = 1
     }

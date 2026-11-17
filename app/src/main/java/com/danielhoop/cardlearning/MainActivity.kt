@@ -28,6 +28,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
@@ -59,6 +61,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -86,6 +89,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
@@ -94,6 +98,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -108,6 +113,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextAlign
@@ -125,6 +131,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
@@ -346,35 +355,94 @@ private fun HomeScreen(model: AppViewModel) {
             )
         },
     ) { padding ->
-        when {
-            model.isLoading -> Box(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentAlignment = Alignment.Center,
-            ) { CircularProgressIndicator() }
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            if (!model.isLoading) ClockControls(model)
+            when {
+                model.isLoading -> Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) { CircularProgressIndicator() }
 
-            model.sortedGroups.isEmpty() -> EmptyHome(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                onCreate = model::openCreateGroup,
-            )
+                model.sortedGroups.isEmpty() -> EmptyHome(
+                    modifier = Modifier.fillMaxSize(),
+                    onCreate = model::openCreateGroup,
+                )
 
-            else -> LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                item { Spacer(Modifier.height(4.dp)) }
-                items(model.sortedGroups, key = { it.id }) { group ->
-                    LearningGroupCard(
-                        group = group,
-                        onClick = { model.openGroup(group) },
-                        onLongClick = { model.openEditGroup(group) },
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item { Spacer(Modifier.height(4.dp)) }
+                    items(model.sortedGroups, key = { it.id }) { group ->
+                        LearningGroupCard(
+                            group = group,
+                            onClick = { model.openGroup(group) },
+                            onLongClick = { model.openEditGroup(group) },
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+                    item { Spacer(Modifier.height(20.dp).navigationBarsPadding()) }
                 }
-                item { Spacer(Modifier.height(20.dp).navigationBarsPadding()) }
             }
         }
     }
 
+}
+
+@Composable
+private fun ClockControls(model: AppViewModel) {
+    var showTimerDialog by remember { mutableStateOf(false) }
+    var showStopwatchDialog by remember { mutableStateOf(false) }
+    var pendingClockMinutes by remember { mutableStateOf<Int?>(null) }
+    var showReplaceClock by remember { mutableStateOf(false) }
+    var showHistoryDialog by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedButton(onClick = { showTimerDialog = true }, modifier = Modifier.weight(1f)) { Text("⏲ Timer") }
+        OutlinedButton(onClick = { showStopwatchDialog = true }, modifier = Modifier.weight(1f)) { Text("⏱ Stopwatch") }
+    }
+    if (showTimerDialog) {
+        TimerDialog(
+            initialMinutes = model.timerMinutes,
+            onDismiss = { showTimerDialog = false },
+            onOpenHistory = { showTimerDialog = false; model.loadTimerHistory(); showHistoryDialog = true },
+            onStart = { minutes ->
+                if (model.isPracticeClockActive) { pendingClockMinutes = minutes; showReplaceClock = true }
+                else { model.configureTimer(minutes); showTimerDialog = false }
+            },
+        )
+    }
+    if (showStopwatchDialog) {
+        AlertDialog(
+            onDismissRequest = { showStopwatchDialog = false },
+            title = { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Stopwatch", fontWeight = FontWeight.Bold)
+                TextButton(onClick = { showStopwatchDialog = false; model.loadTimerHistory(); showHistoryDialog = true }) { Text("History") }
+            } },
+            text = { Text(formatTimer(model.elapsedStopwatchSeconds)) },
+            confirmButton = { Button(onClick = {
+                if (model.isPracticeClockActive) { pendingClockMinutes = null; showReplaceClock = true }
+                else { model.configureStopwatch(); showStopwatchDialog = false }
+            }) { Text("Start stopwatch") } },
+            dismissButton = { TextButton(onClick = {
+                if (model.stopwatchIsArmed) model.stopStopwatch()
+                showStopwatchDialog = false
+            }) { Text(if (model.stopwatchIsArmed) "Stop stopwatch" else "Cancel") } },
+        )
+    }
+    if (showReplaceClock) {
+        AlertDialog(
+            onDismissRequest = { showReplaceClock = false },
+            title = { Text("A timer or stopwatch is already active") },
+            text = { Text("Start a new one?") },
+            confirmButton = { Button(onClick = { showReplaceClock = false; showTimerDialog = false; showStopwatchDialog = false }) { Text("Keep current") } },
+            dismissButton = { TextButton(onClick = {
+                val minutes = pendingClockMinutes
+                if (minutes == null) model.configureStopwatch() else model.configureTimer(minutes)
+                showReplaceClock = false; showTimerDialog = false; showStopwatchDialog = false
+            }) { Text(if (pendingClockMinutes == null) "Start stopwatch" else "Start new timer") } },
+        )
+    }
+    if (showHistoryDialog) TimerHistoryDialog(model = model, onDismiss = { showHistoryDialog = false })
 }
 
 @Composable
@@ -461,18 +529,21 @@ private fun CreateGroupScreen(model: AppViewModel, onImportFile: () -> Unit) {
 @Composable
 private fun GroupSetsScreen(model: AppViewModel, onExportFile: (String) -> Unit) {
     val group = model.selectedGroup ?: return
-    var showTimerDialog by remember { mutableStateOf(false) }
-    var showHistoryDialog by remember { mutableStateOf(false) }
+    val setListState = rememberLazyListState()
+    val setListScope = rememberCoroutineScope()
     var showQrCode by remember { mutableStateOf(false) }
     Scaffold(
         containerColor = PageColor,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             AppTopBar("", model::leaveGroup, actions = {
-                TextButton(onClick = model::toggleSortOrder) {
-                    Text(if (model.sortAscending) "A–Z ↓" else "Z–A ↑")
+                TextButton(onClick = model::cycleSetSortMode) {
+                    when (group.setSortMode) {
+                        1 -> Text("Z–A ↑")
+                        2 -> Icon(Icons.Default.PanTool, contentDescription = "Manual sort", modifier = Modifier.size(17.dp))
+                        else -> Text("A–Z ↓")
+                    }
                 }
-                TextButton(onClick = { showTimerDialog = true }) { Text("⏱ Timer") }
                 TextButton(onClick = model::openCreateSet) { Text("+", fontSize = 26.sp) }
                 TextButton(onClick = model::prepareGroupExport) {
                     ShareIcon()
@@ -502,6 +573,7 @@ private fun GroupSetsScreen(model: AppViewModel, onExportFile: (String) -> Unit)
 
                     else -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
+                        state = setListState,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         item { Spacer(Modifier.height(4.dp)) }
@@ -511,6 +583,32 @@ private fun GroupSetsScreen(model: AppViewModel, onExportFile: (String) -> Unit)
                                 onClick = { model.startPractice(set) },
                                 onLongClick = { model.openEditSet(set) },
                                 modifier = Modifier.padding(horizontal = 16.dp),
+                                dragHandle = if (group.setSortMode == 2) Modifier.pointerInput(set.id) {
+                                    var dragY = 0f
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            val item = setListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == set.id }
+                                            dragY = item?.let { it.offset + it.size / 2f } ?: 0f
+                                        },
+                                        onDragEnd = { model.saveManualSetOrder() },
+                                        onDragCancel = { model.saveManualSetOrder() },
+                                        onDrag = { change, amount ->
+                                            change.consume()
+                                            dragY += amount.y
+                                            val info = setListState.layoutInfo
+                                            val target = info.visibleItemsInfo.filter { it.key is Long }
+                                                .minByOrNull { kotlin.math.abs((it.offset + it.size / 2f) - dragY) }
+                                            (target?.key as? Long)?.let { model.moveManualSet(set.id, it) }
+                                            val edge = 60.dp.toPx()
+                                            val scroll = when {
+                                                dragY < info.viewportStartOffset + edge -> -12.dp.toPx()
+                                                dragY > info.viewportEndOffset - edge -> 12.dp.toPx()
+                                                else -> 0f
+                                            }
+                                            if (scroll != 0f) setListScope.launch { setListState.scrollBy(scroll) }
+                                        },
+                                    )
+                                } else null,
                             )
                         }
                         item { Spacer(Modifier.height(20.dp).navigationBarsPadding()) }
@@ -519,22 +617,6 @@ private fun GroupSetsScreen(model: AppViewModel, onExportFile: (String) -> Unit)
             }
         }
     }
-    if (showTimerDialog) {
-        TimerDialog(
-            initialMinutes = model.timerMinutes,
-            onDismiss = { showTimerDialog = false },
-            onOpenHistory = {
-                showTimerDialog = false
-                model.loadTimerHistory()
-                showHistoryDialog = true
-            },
-            onStart = { minutes ->
-                model.configureTimer(minutes)
-                showTimerDialog = false
-            },
-        )
-    }
-    if (showHistoryDialog) TimerHistoryDialog(model = model, onDismiss = { showHistoryDialog = false })
     if (model.showExportFilenameDialog) {
         AlertDialog(
             onDismissRequest = model::cancelExport,
@@ -654,7 +736,7 @@ private fun GroupSettingsScreen(model: AppViewModel) {
         },
     ) { padding ->
         Column(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).imePadding().padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             OutlinedTextField(
@@ -664,6 +746,26 @@ private fun GroupSettingsScreen(model: AppViewModel) {
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            Text("Text to remove from OCR", fontWeight = FontWeight.SemiBold)
+            model.editingGroupOcrRules.forEachIndexed { index, rule ->
+                Column {
+                    OutlinedTextField(
+                        value = rule.text,
+                        onValueChange = { model.updateOcrRemovalRule(index, rule.copy(text = it)) },
+                        label = { Text("Removal rule ${index + 1}") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = rule.regex, onCheckedChange = { model.updateOcrRemovalRule(index, rule.copy(regex = it)) })
+                        Text("Regex")
+                        Checkbox(checked = rule.matchCase, onCheckedChange = { model.updateOcrRemovalRule(index, rule.copy(matchCase = it)) })
+                        Text("Match case")
+                    }
+                    TextButton(onClick = { model.removeOcrRemovalRule(index) }) { Text("Remove rule") }
+                }
+            }
+            OutlinedButton(onClick = model::addOcrRemovalRule) { Text("Add removal rule") }
             model.groupEditError?.let { error ->
                 Text(error, color = MaterialTheme.colorScheme.error)
             }
@@ -817,6 +919,7 @@ private fun LearningSetCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
+    dragHandle: Modifier? = null,
 ) {
     Card(
         modifier = modifier
@@ -845,6 +948,9 @@ private fun LearningSetCard(
                     Text("🏆".repeat(trophyCount), fontSize = 16.sp)
                 }
             }
+            if (dragHandle != null) {
+                Icon(Icons.Default.Menu, contentDescription = "Drag to reorder ${set.name}", modifier = dragHandle.padding(start = 12.dp).size(32.dp))
+            }
         }
     }
 }
@@ -858,6 +964,7 @@ private fun CreateSetScreen(
 ) {
     var showDeleteConfirmation by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
+    var showOcr by rememberSaveable { mutableStateOf(false) }
     var showQrCode by remember { mutableStateOf(false) }
     var draftPendingDelete by remember { mutableStateOf<CardDraft?>(null) }
     val listState = rememberLazyListState()
@@ -922,6 +1029,9 @@ private fun CreateSetScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        OutlinedButton(onClick = { showOcr = true }) {
+                            Icon(Icons.Default.CameraAlt, contentDescription = "Import cards using camera")
+                        }
                         OutlinedButton(
                             onClick = { model.addCard() },
                             modifier = Modifier.weight(1f),
@@ -1037,6 +1147,14 @@ private fun CreateSetScreen(
                             onCheckedChange = model::updateSwapQuestionAndAnswer,
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Learn Mode", fontSize = 17.sp)
+                        Switch(checked = model.learnMode, onCheckedChange = model::updateLearnMode)
+                    }
                     HorizontalDivider()
                     Text("Cards", fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 }
@@ -1074,7 +1192,7 @@ private fun CreateSetScreen(
                             onValueChange = { model.updateQuestion(draft.key, it) },
                             label = { Text("Question") },
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
                             keyboardActions = KeyboardActions(
                                 onNext = {
                                     answerFocusRequester.requestFocus()
@@ -1089,7 +1207,7 @@ private fun CreateSetScreen(
                             onValueChange = { model.updateAnswer(draft.key, it) },
                             label = { Text("Answer") },
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
                             keyboardActions = KeyboardActions(
                                 onNext = {
                                     val nextDraft = model.cardDrafts.getOrNull(index + 1)
@@ -1109,6 +1227,12 @@ private fun CreateSetScreen(
                 }
             }
             item { Spacer(Modifier.height(12.dp)) }
+        }
+    }
+    if (showOcr) {
+        OcrImportDialog(model.selectedGroup, onDismiss = { showOcr = false }) {
+            model.addOcrCards(it)
+            showOcr = false
         }
     }
 
@@ -1386,9 +1510,9 @@ private fun PracticeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("${model.practiceNumber} / ${model.practiceTotal}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (model.timerIsArmed || model.showTimeUpDialog) {
+                if (model.timerIsArmed || model.stopwatchIsArmed || model.showTimeUpDialog) {
                     Text(
-                        "⏱ ${formatTimer(model.remainingTimerSeconds)}",
+                        "⏱ ${formatTimer(if (model.stopwatchIsArmed) model.elapsedStopwatchSeconds else model.remainingTimerSeconds)}",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -1398,47 +1522,18 @@ private fun PracticeScreen(
                 modifier = Modifier.fillMaxWidth().weight(0.75f),
                 contentAlignment = Alignment.BottomCenter,
             ) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            onSpeak(promptEngine, promptLanguageTag, prompt)
-                        },
-                    shape = RoundedCornerShape(18.dp),
-                    color = backgroundColor,
-                    shadowElevation = 1.dp,
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                prompt,
-                                modifier = Modifier.weight(1f).clickable {
-                                    onSpeak(promptEngine, promptLanguageTag, prompt)
-                                },
-                                textAlign = TextAlign.Center,
-                                fontSize = 25.sp,
-                                lineHeight = 32.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = "Listen to prompt",
-                                modifier = Modifier.clickable {
-                                    onSpeak(promptEngine, promptLanguageTag, prompt)
-                                },
-                            )
-                        }
-                    }
+                SpokenCardText(prompt, "Listen to prompt", backgroundColor) {
+                    onSpeak(promptEngine, promptLanguageTag, prompt)
                 }
             }
             Spacer(Modifier.height(24.dp))
-            PracticeAnswerInput(
+            if (set.learnMode) {
+                SpokenCardText(expectedResponse, "Listen to $responseLabel", backgroundColor) {
+                    onSpeak(responseEngine, responseLanguageTag, expectedResponse)
+                }
+                Spacer(Modifier.height(36.dp))
+                Button(onClick = model::advanceLearnMode, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("OK", fontSize = 18.sp) }
+            } else PracticeAnswerInput(
                 sequence = model.answerSequence,
                 enabled = model.feedback == AnswerFeedback.NONE &&
                     model.wrongDialogCard == null && !model.showLeaveConfirmation &&
@@ -1486,6 +1581,24 @@ private fun PracticeScreen(
             onSubmit = model::submitAnswer,
             onDismiss = model::requestLeaveFromRetry,
         )
+    }
+}
+
+@Composable
+private fun SpokenCardText(text: String, description: String, backgroundColor: Color, onSpeak: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onSpeak),
+        shape = RoundedCornerShape(18.dp),
+        color = backgroundColor,
+        shadowElevation = 1.dp,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text, modifier = Modifier.weight(1f), textAlign = TextAlign.Center, fontSize = 25.sp, lineHeight = 32.sp, fontWeight = FontWeight.Normal)
+            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = description, modifier = Modifier.clickable(onClick = onSpeak))
+        }
     }
 }
 
@@ -1559,7 +1672,7 @@ private fun PracticeAnswerInput(
                 fontSize = 12.sp,
             )
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(36.dp))
         Button(
             onClick = { onSubmit(answer.text) },
             enabled = enabled,
@@ -1785,7 +1898,8 @@ private fun ResultsScreen(model: AppViewModel) {
         topBar = { AppTopBar("Session complete", model::finishResults) },
     ) { padding ->
         CenteredPage(modifier = Modifier.padding(padding)) {
-            Text("Great work!", fontSize = 32.sp, fontWeight = FontWeight.Bold)
+            Text(if (model.activeSet?.learnMode == true) "Learning complete" else "Great work!", fontSize = 32.sp, fontWeight = FontWeight.Bold)
+            if (model.activeSet?.learnMode != true) {
             Spacer(Modifier.height(28.dp))
             Text(
                 if (trophyCount > 0) List(trophyCount) { "🏆" }.joinToString(" ") else "😊",
@@ -1801,6 +1915,7 @@ private fun ResultsScreen(model: AppViewModel) {
                 fontSize = 20.sp,
                 textAlign = TextAlign.Center,
             )
+            }
             Spacer(Modifier.height(36.dp))
             Button(onClick = model::finishResults, modifier = Modifier.height(54.dp)) {
                 Text("Back to my sets", fontSize = 18.sp)
@@ -1885,7 +2000,7 @@ private fun TimerHistoryDialog(model: AppViewModel, onDismiss: () -> Unit) {
                         val cups = historyTrophies(entry)
                         Text(
                             "${formatHistoryDate(entry.finishedAtMillis)}, " +
-                                "${entry.durationMinutes} min " +
+                                "${formatTimer(((entry.elapsedMillis + 999L) / 1000L).toInt())} " +
                                 "(${entry.correctAnswers}/${entry.answerCount}" +
                                 if (cups > 0) " ${"🏆".repeat(cups)})" else ")",
                         )

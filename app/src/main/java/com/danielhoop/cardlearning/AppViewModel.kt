@@ -43,6 +43,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var editingGroupName by mutableStateOf("")
         private set
+    var editingGroupOcrRules by mutableStateOf<List<OcrRemovalRule>>(emptyList())
+        private set
     var groupEditError by mutableStateOf<String?>(null)
         private set
     var isSavingGroup by mutableStateOf(false)
@@ -93,6 +95,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var stripNonAlphanumeric by mutableStateOf(true)
         private set
     var swapQuestionAndAnswer by mutableStateOf(false)
+        private set
+    var learnMode by mutableStateOf(false)
         private set
     var cardDrafts by mutableStateOf(defaultDrafts())
         private set
@@ -161,6 +165,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var remainingTimerSeconds by mutableIntStateOf(30 * 60)
         private set
+    var stopwatchIsArmed by mutableStateOf(false)
+        private set
+    var elapsedStopwatchSeconds by mutableIntStateOf(0)
+        private set
+    val isPracticeClockActive: Boolean get() = timerIsArmed || stopwatchIsArmed
     var showTimeUpDialog by mutableStateOf(false)
         private set
     var timerHistory by mutableStateOf<List<TimerHistoryEntry>>(emptyList())
@@ -174,9 +183,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var firstRoundLength = 0
     private val wrongCardIds = mutableSetOf<Long>()
     private var transitionJob: Job? = null
+    private var setOrderSaveJob: Job? = null
 
     private var timerJob: Job? = null
+    private var clockSaveJob: Job? = null
+    private var historySaveJob: Job? = null
     private var remainingTimerMillis = 30L * 60L * 1000L
+    private var elapsedStopwatchMillis = 0L
+    private var lastClockSaveMillis = 0L
     private var activeUntilElapsedMillis = 0L
     private var lastTimerTickElapsedMillis = 0L
     private var timedAnswerCount = 0
@@ -188,16 +202,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val savedMinutes = database.loadTimerMinutes()
                 Triple(
                     database.loadGroups() to database.loadQrPageByteLimit(),
-                    savedMinutes,
+                    savedMinutes to database.loadClockProgress(),
                     database.loadPracticeSettings(),
                 )
             }
             groups = loaded.first.first
             qrPageByteLimit = loaded.first.second
-            loaded.second?.let { minutes ->
+            loaded.second.first?.let { minutes ->
                 timerMinutes = minutes
                 remainingTimerMillis = minutes * 60_000L
                 updateDisplayedTimerSeconds()
+            }
+            loaded.second.second?.let { clock ->
+                timerMinutes = clock.minutes
+                timerIsArmed = clock.mode == 1 && clock.remainingMillis > 0
+                stopwatchIsArmed = clock.mode == 2
+                remainingTimerMillis = if (timerIsArmed) clock.remainingMillis else clock.minutes * 60_000L
+                elapsedStopwatchMillis = clock.elapsedMillis
+                timedAnswerCount = clock.answerCount
+                timedCorrectAnswers = clock.correctAnswers
+                updateDisplayedTimerSeconds()
+                updateDisplayedStopwatchSeconds()
             }
             repeatSetWhenNoMistakes = loaded.third.repeatSetWhenNoMistakes
             showCorrectResult = loaded.third.showCorrectResult
@@ -229,11 +254,37 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     val sortedSets: List<LearningSet>
-        get() = if (sortAscending) {
-            sets.sortedBy { it.name.lowercase() }
-        } else {
-            sets.sortedByDescending { it.name.lowercase() }
+        get() = when (selectedGroup?.setSortMode ?: 0) {
+            1 -> sets.sortedByDescending { it.name.lowercase() }
+            2 -> sets.sortedWith(compareBy<LearningSet> { it.manualPosition }.thenBy { it.id })
+            else -> sets.sortedBy { it.name.lowercase() }
         }
+
+    fun cycleSetSortMode() {
+        val group = selectedGroup ?: return
+        val updated = group.copy(setSortMode = (group.setSortMode + 1) % 3)
+        selectedGroup = updated
+        groups = groups.map { if (it.id == group.id) updated else it }
+        val previous = setOrderSaveJob
+        setOrderSaveJob = viewModelScope.launch(Dispatchers.IO) { previous?.join(); database.saveSetSortMode(group.id, updated.setSortMode) }
+    }
+
+    fun moveManualSet(fromId: Long, toId: Long) {
+        if (selectedGroup?.setSortMode != 2 || fromId == toId) return
+        val ordered = sortedSets.toMutableList()
+        val from = ordered.indexOfFirst { it.id == fromId }
+        val to = ordered.indexOfFirst { it.id == toId }
+        if (from < 0 || to < 0) return
+        ordered.add(to, ordered.removeAt(from))
+        sets = ordered.mapIndexed { index, set -> set.copy(manualPosition = index) }
+    }
+
+    fun saveManualSetOrder() {
+        val groupId = selectedGroup?.id ?: return
+        val ids = sets.sortedBy { it.manualPosition }.map { it.id }
+        val previous = setOrderSaveJob
+        setOrderSaveJob = viewModelScope.launch(Dispatchers.IO) { previous?.join(); database.saveManualSetOrder(groupId, ids) }
+    }
 
     val sortedGroups: List<LearningGroup>
         get() = if (sortAscending) {
@@ -394,6 +445,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 ignoreCase = set.getBoolean("i"),
                                 stripNonAlphanumeric = set.getBoolean("s"),
                                 swapQuestionAndAnswer = set.getBoolean("x"),
+                                learnMode = set.optBoolean("l", false),
                                 cards = buildList {
                                     for (cardIndex in 0 until cards.length()) {
                                         val card = cards.getJSONArray(cardIndex)
@@ -442,12 +494,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun openEditGroup(group: LearningGroup) {
         editingGroupId = group.id
         editingGroupName = group.name
+        editingGroupOcrRules = group.ocrRules
         groupEditError = null
         screen = AppScreen.GROUP_SETTINGS
     }
 
     fun updateEditingGroupName(value: String) {
         editingGroupName = value
+        groupEditError = null
+    }
+
+    fun addOcrRemovalRule() { editingGroupOcrRules = editingGroupOcrRules + OcrRemovalRule() }
+    fun updateOcrRemovalRule(index: Int, rule: OcrRemovalRule) {
+        editingGroupOcrRules = editingGroupOcrRules.toMutableList().also { it[index] = rule }
+        groupEditError = null
+    }
+    fun removeOcrRemovalRule(index: Int) {
+        editingGroupOcrRules = editingGroupOcrRules.filterIndexed { i, _ -> i != index }
         groupEditError = null
     }
 
@@ -461,6 +524,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (isSavingGroup) return
         val groupId = editingGroupId ?: return
         val name = editingGroupName.trim()
+        val rules = editingGroupOcrRules.filter { it.text.isNotEmpty() }
+        if (rules.any { it.regex && runCatching { Regex(it.text) }.isFailure }) {
+            groupEditError = "One of the OCR regular expressions is invalid."
+            return
+        }
         if (name.isEmpty()) {
             groupEditError = "Enter a name for this group."
             return
@@ -469,7 +537,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
-                    database.updateGroup(groupId, name)
+                    database.updateGroup(groupId, name, rules)
                     database.loadGroups()
                 }
             }
@@ -525,6 +593,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         isGroupLoading = true
         screen = AppScreen.GROUP_SETS
         viewModelScope.launch {
+            setOrderSaveJob?.join()
             sets = withContext(Dispatchers.IO) { database.loadSets(group.id) }
             isGroupLoading = false
         }
@@ -550,6 +619,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         ignoreCase = false
         stripNonAlphanumeric = true
         swapQuestionAndAnswer = false
+        learnMode = false
         nextDraftKey = 1L
         cardDrafts = defaultDrafts()
         creationError = null
@@ -573,6 +643,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         ignoreCase = set.ignoreCase
         stripNonAlphanumeric = set.stripNonAlphanumeric
         swapQuestionAndAnswer = set.swapQuestionAndAnswer
+        learnMode = set.learnMode
         val loadedDrafts = set.cards.mapIndexed { index, card ->
             CardDraft(key = index.toLong(), question = card.question, answer = card.answer)
         }
@@ -619,6 +690,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         markCreationDirty()
     }
 
+    fun updateLearnMode(value: Boolean) {
+        learnMode = value
+        markCreationDirty()
+    }
+
     fun updateShowCorrectResult(value: Boolean) {
         showCorrectResult = value
     }
@@ -652,6 +728,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         cardDrafts = cardDrafts + CardDraft(key = key)
         markCreationDirty()
         return key
+    }
+
+    fun addOcrCards(cards: List<Pair<String, String>>) {
+        if (cards.isEmpty()) return
+        cardDrafts = cardDrafts.filterNot { it.question.isBlank() && it.answer.isBlank() } +
+            cards.map { (question, answer) -> CardDraft(nextDraftKey++, question, answer) }
+        markCreationDirty()
+        creationError = null
     }
 
     fun removeCardDraft(key: Long) {
@@ -694,6 +778,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         isSaving = true
         viewModelScope.launch {
+            setOrderSaveJob?.join()
             val result = runCatching {
                 withContext(Dispatchers.IO) {
                     database.saveSet(
@@ -706,6 +791,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         ignoreCase = ignoreCase,
                         stripNonAlphanumeric = stripNonAlphanumeric,
                         swapQuestionAndAnswer = swapQuestionAndAnswer,
+                        learnMode = learnMode,
                         cards = nonEmptyCards,
                     )
                     database.loadSets(groupId)
@@ -804,6 +890,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             ignoreCase = root.getBoolean("i")
             stripNonAlphanumeric = root.getBoolean("s")
             swapQuestionAndAnswer = root.getBoolean("x")
+            learnMode = root.optBoolean("l", false)
             cardDrafts = importedCards.ifEmpty { listOf(CardDraft(0L)) }
             nextDraftKey = maxOf(1, importedCards.size).toLong()
             editingSetId = null
@@ -860,6 +947,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (isSaving) return
         isSaving = true
         viewModelScope.launch {
+            setOrderSaveJob?.join()
             val result = runCatching {
                 withContext(Dispatchers.IO) {
                     database.deleteSet(setId)
@@ -881,11 +969,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startPractice(set: LearningSet) {
         if (set.cards.isEmpty()) return
+        if (set.learnMode) pauseTimerActivity()
         transitionJob?.cancel()
         activeSet = set
         practiceCards = PracticeEngine.firstRound(set.cards)
         firstRoundLength = practiceCards.size
-        practiceTotal = if (repeatSetWhenNoMistakes) firstRoundLength * 2 else firstRoundLength
+        practiceTotal = if (!set.learnMode && repeatSetWhenNoMistakes) firstRoundLength * 2 else firstRoundLength
         practiceIndex = 0
         practiceNumber = 1
         currentCard = practiceCards.first()
@@ -950,8 +1039,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun advanceLearnMode() {
+        if (activeSet?.learnMode != true || screen != AppScreen.PRACTICE || showLeaveConfirmation || showTimeUpDialog) return
+        advancePractice()
+    }
+
     fun onAnswerTextChanged(characterWasAdded: Boolean) {
-        if (characterWasAdded) renewTimerActivityWindow()
+        if (!characterWasAdded || !isPracticeClockActive || activeSet?.learnMode == true || screen != AppScreen.PRACTICE) return
+        val now = SystemClock.elapsedRealtime()
+        if (now < activeUntilElapsedMillis) return
+        consumeActiveTimerTime(now)
+        if (!isPracticeClockActive) return
+        lastTimerTickElapsedMillis = now
+        activeUntilElapsedMillis = now + ACTIVE_INPUT_TIMEOUT_SECONDS * 1000L
+        ensureTimerJob()
     }
 
     fun acknowledgeWrongAnswer() {
@@ -1026,7 +1127,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun advancePractice() {
         practiceIndex++
-        if (practiceIndex == firstRoundLength &&
+        if (activeSet?.learnMode != true && practiceIndex == firstRoundLength &&
             (wrongCardIds.isNotEmpty() || repeatSetWhenNoMistakes)
         ) {
             practiceCards = practiceCards + PracticeEngine.reviewRound(
@@ -1040,6 +1141,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (practiceIndex >= practiceCards.size) {
             currentCard = null
             pauseTimerActivity()
+            if (activeSet?.learnMode == true) {
+                screen = AppScreen.RESULTS
+                return
+            }
             val setId = activeSet?.id ?: return
             val finalErrorCount = errorCount
             sets = sets.map {
@@ -1059,22 +1164,40 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun configureTimer(minutes: Int) {
         require(minutes in 1..1440)
-        timerJob?.cancel()
+        finishActiveClock()
         timerMinutes = minutes
         remainingTimerMillis = minutes * 60_000L
         updateDisplayedTimerSeconds()
         activeUntilElapsedMillis = 0L
         lastTimerTickElapsedMillis = SystemClock.elapsedRealtime()
         timerIsArmed = true
+        stopwatchIsArmed = false
         showTimeUpDialog = false
         timedAnswerCount = 0
         timedCorrectAnswers = 0
-        viewModelScope.launch(Dispatchers.IO) { database.saveTimerMinutes(minutes) }
+        saveClockProgress()
     }
+
+    fun configureStopwatch() {
+        finishActiveClock()
+        elapsedStopwatchMillis = 0
+        updateDisplayedStopwatchSeconds()
+        stopwatchIsArmed = true
+        timerIsArmed = false
+        activeUntilElapsedMillis = 0L
+        lastTimerTickElapsedMillis = SystemClock.elapsedRealtime()
+        timedAnswerCount = 0
+        timedCorrectAnswers = 0
+        showTimeUpDialog = false
+        saveClockProgress()
+    }
+
+    fun stopStopwatch() { if (stopwatchIsArmed) finishActiveClock() }
 
     fun loadTimerHistory() {
         isTimerHistoryLoading = true
         viewModelScope.launch {
+            historySaveJob?.join()
             timerHistory = withContext(Dispatchers.IO) { database.loadTimerHistory() }
             isTimerHistoryLoading = false
         }
@@ -1089,17 +1212,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun registerTimedAnswer(correct: Boolean) {
-        if (!timerIsArmed) return
+        if (!isPracticeClockActive || activeSet?.learnMode == true) return
         timedAnswerCount++
         if (correct) timedCorrectAnswers++
         renewTimerActivityWindow()
     }
 
     private fun renewTimerActivityWindow() {
-        if (!timerIsArmed || remainingTimerMillis <= 0L) return
+        if (!isPracticeClockActive || activeSet?.learnMode == true || screen != AppScreen.PRACTICE) return
         val now = SystemClock.elapsedRealtime()
         consumeActiveTimerTime(now)
-        if (!timerIsArmed) return
+        if (!isPracticeClockActive) return
         lastTimerTickElapsedMillis = now
         activeUntilElapsedMillis = now + ACTIVE_INPUT_TIMEOUT_SECONDS * 1000L
         ensureTimerJob()
@@ -1108,56 +1231,83 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun ensureTimerJob() {
         if (timerJob?.isActive == true) return
         timerJob = viewModelScope.launch {
-            while (timerIsArmed) {
+            while (isPracticeClockActive) {
                 delay(TIMER_TICK_MILLIS)
                 val now = SystemClock.elapsedRealtime()
                 consumeActiveTimerTime(now)
-                if (!timerIsArmed || now >= activeUntilElapsedMillis) break
+                if (!isPracticeClockActive || now >= activeUntilElapsedMillis) break
             }
         }
     }
 
     private fun consumeActiveTimerTime(now: Long) {
         if (activeUntilElapsedMillis <= lastTimerTickElapsedMillis) return
-        val countedUntil = minOf(now, activeUntilElapsedMillis)
-        val elapsed = (countedUntil - lastTimerTickElapsedMillis).coerceAtLeast(0L)
-        remainingTimerMillis = (remainingTimerMillis - elapsed).coerceAtLeast(0L)
+        val elapsed = activeClockElapsed(now, lastTimerTickElapsedMillis, activeUntilElapsedMillis, activeSet?.learnMode == true)
         lastTimerTickElapsedMillis = now
-        updateDisplayedTimerSeconds()
-        if (remainingTimerMillis == 0L) {
+        if (timerIsArmed) {
+            remainingTimerMillis = (remainingTimerMillis - elapsed).coerceAtLeast(0L)
+            updateDisplayedTimerSeconds()
+        } else if (stopwatchIsArmed) {
+            elapsedStopwatchMillis += elapsed
+            updateDisplayedStopwatchSeconds()
+        }
+        if (timerIsArmed && remainingTimerMillis == 0L) {
             timerIsArmed = false
             activeUntilElapsedMillis = 0L
             showTimeUpDialog = true
-            val historyEntry = TimerHistoryEntry(
-                id = -System.currentTimeMillis(),
-                finishedAtMillis = System.currentTimeMillis(),
-                durationMinutes = timerMinutes,
-                correctAnswers = timedCorrectAnswers,
-                answerCount = timedAnswerCount,
-            )
-            timerHistory = listOf(historyEntry) + timerHistory
-            viewModelScope.launch(Dispatchers.IO) {
-                database.saveTimerCompletion(
-                    finishedAtMillis = historyEntry.finishedAtMillis,
-                    durationMinutes = timerMinutes,
-                    correctAnswers = timedCorrectAnswers,
-                    answerCount = timedAnswerCount,
-                )
-            }
+            saveClockProgress()
+            saveClockHistory(timerMinutes * 60_000L)
+        } else if (isPracticeClockActive && now - lastClockSaveMillis >= 10_000L) {
+            saveClockProgress()
+            lastClockSaveMillis = now
         }
     }
 
     private fun pauseTimerActivity() {
-        if (!timerIsArmed) return
+        if (!isPracticeClockActive) return
         consumeActiveTimerTime(SystemClock.elapsedRealtime())
         activeUntilElapsedMillis = 0L
         timerJob?.cancel()
         timerJob = null
+        saveClockProgress()
+    }
+
+    private fun finishActiveClock() {
+        if (!isPracticeClockActive) return
+        consumeActiveTimerTime(SystemClock.elapsedRealtime())
+        if (!isPracticeClockActive) return
+        val elapsed = if (timerIsArmed) timerMinutes * 60_000L - remainingTimerMillis else elapsedStopwatchMillis
+        timerIsArmed = false
+        stopwatchIsArmed = false
+        activeUntilElapsedMillis = 0
+        timerJob?.cancel()
+        timerJob = null
+        saveClockProgress()
+        if (elapsed > 1_000L) saveClockHistory(elapsed)
+    }
+
+    private fun saveClockProgress() {
+        val state = ClockProgress(timerMinutes, remainingTimerMillis, elapsedStopwatchMillis,
+            if (timerIsArmed) 1 else if (stopwatchIsArmed) 2 else 0, timedAnswerCount, timedCorrectAnswers)
+        val previous = clockSaveJob
+        clockSaveJob = viewModelScope.launch(Dispatchers.IO) { previous?.join(); database.saveClockProgress(state) }
+    }
+
+    private fun saveClockHistory(elapsed: Long) {
+        val finished = System.currentTimeMillis()
+        val correct = timedCorrectAnswers
+        val count = timedAnswerCount
+        val previous = historySaveJob
+        historySaveJob = viewModelScope.launch(Dispatchers.IO) {
+            previous?.join()
+            database.saveTimerCompletion(finished, (elapsed / 60_000L).toInt(), correct, count, elapsed)
+        }
     }
 
     private fun updateDisplayedTimerSeconds() {
         remainingTimerSeconds = ((remainingTimerMillis + 999L) / 1000L).toInt()
     }
+    private fun updateDisplayedStopwatchSeconds() { elapsedStopwatchSeconds = (elapsedStopwatchMillis / 1000L).toInt() }
 
     override fun onCleared() {
         transitionJob?.cancel()
@@ -1198,6 +1348,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         put("i", set.ignoreCase)
         put("s", set.stripNonAlphanumeric)
         put("x", set.swapQuestionAndAnswer)
+        put("l", set.learnMode)
         put("c", JSONArray().apply {
             set.cards.forEach { card ->
                 put(JSONArray().put(card.question).put(card.answer))
