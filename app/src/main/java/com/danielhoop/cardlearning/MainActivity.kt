@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -316,6 +317,7 @@ private fun CardLearningApp(
     BackHandler(enabled = model.screen != AppScreen.HOME) { model.requestBack() }
     when (model.screen) {
         AppScreen.HOME -> HomeScreen(model)
+        AppScreen.HISTORY -> SetHistoryScreen(model)
         AppScreen.CREATE_GROUP -> CreateGroupScreen(model, onImportFile)
         AppScreen.GROUP_SETTINGS -> GroupSettingsScreen(model)
         AppScreen.GROUP_SETS -> GroupSetsScreen(model, onExportFile)
@@ -341,7 +343,7 @@ private fun HomeScreen(model: AppViewModel) {
         topBar = {
             TopAppBar(
                 modifier = Modifier.statusBarsPadding(),
-                title = { Text("") },
+                title = { TextButton(onClick = model::openSetHistory) { Text("History") } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = PageColor),
                 actions = {
                     TextButton(onClick = model::toggleSortOrder) {
@@ -355,7 +357,7 @@ private fun HomeScreen(model: AppViewModel) {
             )
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
+        Column(Modifier.fillMaxSize().padding(padding).navigationBarsPadding()) {
             if (!model.isLoading) ClockControls(model)
             when {
                 model.isLoading -> Box(
@@ -381,12 +383,60 @@ private fun HomeScreen(model: AppViewModel) {
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
                     }
-                    item { Spacer(Modifier.height(20.dp).navigationBarsPadding()) }
+                    item { Spacer(Modifier.height(20.dp)) }
                 }
             }
         }
     }
 
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SetHistoryScreen(model: AppViewModel) {
+    Scaffold(
+        containerColor = PageColor,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = { AppTopBar("History", model::requestBack) },
+    ) { padding ->
+        val history = model.setHistory
+        val content = Modifier.fillMaxSize().padding(padding).navigationBarsPadding()
+        when {
+            model.setHistoryError || history?.isEmpty() == true -> Box(
+                modifier = content.padding(16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(if (model.setHistoryError) "Could not load history." else "No completed tests yet.")
+            }
+            history == null -> Box(modifier = content, contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            else -> LazyColumn(
+                modifier = content,
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(history, key = { it.id }) { entry ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(formatHistoryDate(entry.finishedAtMillis), maxLines = 1, softWrap = false)
+                        Text(
+                            entry.setName,
+                            modifier = Modifier.weight(1f, fill = false),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val totalAttempts = entry.rightAttempts + entry.wrongAttempts
+                        Text("${entry.rightAttempts}/$totalAttempts", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -551,7 +601,7 @@ private fun GroupSetsScreen(model: AppViewModel, onExportFile: (String) -> Unit)
             })
         },
     ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+        Column(modifier = Modifier.fillMaxSize().padding(padding).navigationBarsPadding()) {
             Text(
                 group.name,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -611,7 +661,7 @@ private fun GroupSetsScreen(model: AppViewModel, onExportFile: (String) -> Unit)
                                 } else null,
                             )
                         }
-                        item { Spacer(Modifier.height(20.dp).navigationBarsPadding()) }
+                        item { Spacer(Modifier.height(20.dp)) }
                     }
                 }
             }

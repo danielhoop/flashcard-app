@@ -68,8 +68,16 @@ data class PracticeSettings(
     val defaultAnswerTtsEngine: String,
 )
 
+data class SetHistoryEntry(
+    val id: Long,
+    val finishedAtMillis: Long,
+    val setName: String,
+    val rightAttempts: Int,
+    val wrongAttempts: Int,
+)
+
 enum class AppScreen {
-    HOME, CREATE_GROUP, GROUP_SETTINGS, GROUP_SETS, CREATE_SET, SETTINGS, PRACTICE, RESULTS,
+    HOME, CREATE_GROUP, GROUP_SETTINGS, GROUP_SETS, CREATE_SET, SETTINGS, PRACTICE, RESULTS, HISTORY,
 }
 
 enum class AnswerFeedback { NONE, CORRECT, WRONG }

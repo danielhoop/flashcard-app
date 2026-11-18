@@ -174,6 +174,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var timerHistory by mutableStateOf<List<TimerHistoryEntry>>(emptyList())
         private set
+    var setHistory by mutableStateOf<List<SetHistoryEntry>?>(null)
+        private set
+    var setHistoryError by mutableStateOf(false)
+        private set
     var isTimerHistoryLoading by mutableStateOf(false)
         private set
 
@@ -183,6 +187,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var firstRoundLength = 0
     private val wrongCardIds = mutableSetOf<Long>()
     private var transitionJob: Job? = null
+    private var setCompletionJob: Job? = null
+    private var rightAttempts = 0
+    private var wrongAttempts = 0
     private var setOrderSaveJob: Job? = null
 
     private var timerJob: Job? = null
@@ -980,6 +987,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         currentCard = practiceCards.first()
         wrongCardIds.clear()
         errorCount = 0
+        rightAttempts = 0
+        wrongAttempts = 0
         feedback = AnswerFeedback.NONE
         wrongDialogCard = null
         correctResultCard = null
@@ -990,6 +999,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun submitAnswer(answer: String) {
+        if (screen != AppScreen.PRACTICE) return
         val set = activeSet ?: return
         val card = currentCard ?: return
         if (feedback != AnswerFeedback.NONE || wrongDialogCard != null) return
@@ -1011,6 +1021,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             distance == 0
         } else {
             distance <= maximumDistance
+        }
+        if (!set.learnMode) {
+            if (correct) rightAttempts++ else wrongAttempts++
         }
         if (!isRetrying) registerTimedAnswer(correct)
         else renewTimerActivityWindow()
@@ -1077,6 +1090,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun requestBack() {
         when (screen) {
             AppScreen.HOME -> Unit
+            AppScreen.HISTORY -> screen = AppScreen.HOME
             AppScreen.CREATE_GROUP -> cancelCreateGroup()
             AppScreen.GROUP_SETTINGS -> cancelGroupEdit()
             AppScreen.GROUP_SETS -> leaveGroup()
@@ -1125,7 +1139,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         screen = AppScreen.GROUP_SETS
     }
 
+    fun openSetHistory() {
+        screen = AppScreen.HISTORY
+        setHistory = null
+        setHistoryError = false
+        viewModelScope.launch {
+            setCompletionJob?.join()
+            try {
+                setHistory = withContext(Dispatchers.IO) { database.loadSetHistory() }
+            } catch (error: android.database.SQLException) {
+                Log.e("CardLearningHistory", "Could not load set history", error)
+                setHistoryError = true
+            }
+        }
+    }
+
     private fun advancePractice() {
+        if (screen != AppScreen.PRACTICE) return
         practiceIndex++
         if (activeSet?.learnMode != true && practiceIndex == firstRoundLength &&
             (wrongCardIds.isNotEmpty() || repeatSetWhenNoMistakes)
@@ -1145,13 +1175,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 screen = AppScreen.RESULTS
                 return
             }
-            val setId = activeSet?.id ?: return
+            val completedSet = activeSet ?: return
+            val setId = completedSet.id
             val finalErrorCount = errorCount
             sets = sets.map {
                 if (it.id == setId) it.copy(lastErrorCount = finalErrorCount) else it
             }
-            viewModelScope.launch(Dispatchers.IO) {
-                database.saveLastErrorCount(setId, finalErrorCount)
+            val finishedAt = System.currentTimeMillis()
+            val right = rightAttempts
+            val wrong = wrongAttempts
+            val previous = setCompletionJob
+            setCompletionJob = viewModelScope.launch(Dispatchers.IO) {
+                previous?.join()
+                try {
+                    database.saveSetCompletion(setId, completedSet.name, finishedAt, right, wrong, finalErrorCount)
+                } catch (error: android.database.SQLException) {
+                    Log.e("CardLearningHistory", "Could not record completed set", error)
+                }
             }
             screen = AppScreen.RESULTS
             return

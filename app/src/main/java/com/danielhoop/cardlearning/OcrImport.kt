@@ -82,12 +82,19 @@ internal fun mergeWrappedLines(lines: List<OcrLine>): List<OcrLine> {
     val medianHeight = lines.map { it.height }.sorted()[lines.size / 2].coerceAtLeast(1f)
     val maxVerticalDistance = medianHeight * 1.8f
     val maxHorizontalDistance = medianHeight * 2.5f
+    // In straightened coordinates, distinct matches in the other column are
+    // evidence of separate rows even when the line spacing is tight.
+    fun oppositeMatch(line: OcrLine): OcrLine? = lines.asSequence()
+        .filter { abs(it.x - line.x) > maxHorizontalDistance && abs(it.y - line.y) <= medianHeight * 0.65f }
+        .minByOrNull { abs(it.y - line.y) }
+
     val merged = mutableListOf<OcrLine>()
     for (line in lines.sortedBy { it.y }) {
         val previousIndex = merged.indices.reversed().firstOrNull { index ->
             val previous = merged[index]
             line.y - previous.y <= maxVerticalDistance &&
-                abs(line.x - previous.x) <= maxHorizontalDistance
+                abs(line.x - previous.x) <= maxHorizontalDistance &&
+                !hasSeparateMatches(oppositeMatch(previous), oppositeMatch(line))
         }
         if (previousIndex == null) {
             merged += line
@@ -104,29 +111,66 @@ internal fun mergeWrappedLines(lines: List<OcrLine>): List<OcrLine> {
     return merged.sortedBy { it.y }
 }
 
+private fun hasSeparateMatches(first: OcrLine?, second: OcrLine?): Boolean =
+    first != null && second != null && first != second
+
+private fun straightenTableLines(
+    lines: List<OcrLine>,
+    corners: List<Offset>,
+    width: Int,
+    height: Int,
+): List<OcrLine>? {
+    val source = corners.flatMap { listOf(it.x * width, it.y * height) }.toFloatArray()
+    val target = floatArrayOf(0f, 0f, width.toFloat(), 0f, width.toFloat(), height.toFloat(), 0f, height.toFloat())
+    val transform = Matrix()
+    if (!transform.setPolyToPoly(source, 0, target, 0, 4)) return null
+    val transformed = lines.map { line ->
+        val points = floatArrayOf(line.x, line.y, line.x, line.y + line.height)
+        transform.mapPoints(points)
+        if (points.any { !it.isFinite() }) return null
+        line.copy(x = points[0], y = points[1], height = abs(points[3] - points[1]))
+    }
+    return transformed
+}
+
 // Find two repeated columns and the skew that best aligns their rows. Isolated titles and
 // footers do not have a matching line in the opposite column and are omitted.
-internal fun tableRows(lines: List<OcrLine>): List<Pair<String, String>> {
+internal fun tableRows(lines: List<OcrLine>, straightened: Boolean = false): List<Pair<String, String>> {
     if (lines.size < 4) return emptyList()
     val starts = lines.map { it.x }.sorted()
     var bestRows = emptyList<Pair<String, String>>()
+    var bestSlope = Float.POSITIVE_INFINITY
+    var bestError = Float.POSITIVE_INFINITY
+    val tolerance = lines.map { it.height }.sorted()[lines.size / 2] * 0.85f
+    val span = starts.last() - starts.first()
     for (split in starts.zipWithNext().map { (a, b) -> (a + b) / 2 }.distinct()) {
         val left = lines.filter { it.x < split }.sortedBy { it.y }
         val right = lines.filter { it.x >= split }.sortedBy { it.y }
         if (left.size < 2 || right.size < 2) continue
-        val tolerance = lines.map { it.height }.sorted()[lines.size / 2] * 0.85f
         for (step in -20..20) {
             val slope = step / 100f
+            // Allow minor placement error, but do not use tilt to move an entire row.
+            if (straightened && abs(slope) * span > tolerance) continue
             val available = right.toMutableList()
             val rows = mutableListOf<Pair<String, String>>()
+            var totalError = 0f
             for (l in left) {
                 val r = available.minByOrNull { abs((it.y - l.y) - slope * (it.x - l.x)) } ?: continue
-                if (abs((r.y - l.y) - slope * (r.x - l.x)) <= tolerance) {
+                val error = abs((r.y - l.y) - slope * (r.x - l.x))
+                if (error <= tolerance) {
                     rows.add(l.text to r.text)
+                    totalError += error
                     available.remove(r)
                 }
             }
-            if (rows.size > bestRows.size) bestRows = rows
+            if (rows.size > bestRows.size ||
+                (rows.size == bestRows.size && (abs(slope) < bestSlope ||
+                    (abs(slope) == bestSlope && totalError < bestError)))
+            ) {
+                bestRows = rows
+                bestSlope = abs(slope)
+                bestError = totalError
+            }
         }
     }
     return bestRows
@@ -423,7 +467,9 @@ fun OcrImportDialog(group: LearningGroup?, onDismiss: () -> Unit, onAdd: (List<P
                     if (captured && !reviewing) Button(onClick = {
                         val bitmap = photoBitmap ?: return@Button
                         val selected = recognizedLines.filter { line -> insideSelection(Offset(line.x / bitmap.width, line.y / bitmap.height), corners) }
-                        rows = tableRows(mergeWrappedLines(selected)).map { cleanOcr(it.first, group) to cleanOcr(it.second, group) }
+                        val straightened = straightenTableLines(selected, corners, bitmap.width, bitmap.height)
+                        rows = tableRows(mergeWrappedLines(straightened ?: selected), straightened != null)
+                            .map { cleanOcr(it.first, group) to cleanOcr(it.second, group) }
                         if (rows.isEmpty()) error = "No matching table rows found in the selected area." else { error = null; reviewing = true }
                     }, enabled = !busy && photoBitmap != null) { Text("OK") }
                     if (reviewing) TextButton(onClick = { reviewing = false }) { Text("Review photo") }

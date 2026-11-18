@@ -80,6 +80,7 @@ class LearningDatabase(context: Context) :
         )
         createPracticeSettingsTable(database)
         createClockStateTable(database)
+        createSetHistoryTable(database)
     }
 
     override fun onConfigure(database: SQLiteDatabase) {
@@ -147,6 +148,33 @@ class LearningDatabase(context: Context) :
                          (other.name COLLATE NOCASE = learning_set.name COLLATE NOCASE AND other.id < learning_set.id))
                 )
             """.trimIndent())
+        }
+        if (oldVersion < 14) createSetHistoryTable(database)
+    }
+
+    private fun createSetHistoryTable(database: SQLiteDatabase) {
+        database.execSQL(
+            """
+            CREATE TABLE set_history (
+                id INTEGER PRIMARY KEY,
+                finished_at INTEGER NOT NULL,
+                set_name TEXT NOT NULL,
+                right_attempts INTEGER NOT NULL,
+                wrong_attempts INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+    }
+
+    fun loadSetHistory(): List<SetHistoryEntry> = readableDatabase.query(
+        "set_history",
+        arrayOf("id", "finished_at", "set_name", "right_attempts", "wrong_attempts"),
+        null, null, null, null, "finished_at DESC, id DESC",
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(SetHistoryEntry(cursor.getLong(0), cursor.getLong(1), cursor.getString(2), cursor.getInt(3), cursor.getInt(4)))
+            }
         }
     }
 
@@ -376,9 +404,30 @@ class LearningDatabase(context: Context) :
         }
     }
 
-    fun saveLastErrorCount(setId: Long, errorCount: Int) {
-        val values = ContentValues().apply { put("last_error_count", errorCount) }
-        writableDatabase.update("learning_set", values, "id = ?", arrayOf(setId.toString()))
+    fun saveSetCompletion(
+        setId: Long,
+        setName: String,
+        finishedAtMillis: Long,
+        rightAttempts: Int,
+        wrongAttempts: Int,
+        errorCount: Int,
+    ) {
+        val database = writableDatabase
+        database.beginTransaction()
+        try {
+            val score = ContentValues().apply { put("last_error_count", errorCount) }
+            database.update("learning_set", score, "id = ?", arrayOf(setId.toString()))
+            val entry = ContentValues().apply {
+                put("finished_at", finishedAtMillis)
+                put("set_name", setName)
+                put("right_attempts", rightAttempts)
+                put("wrong_attempts", wrongAttempts)
+            }
+            database.insertOrThrow("set_history", null, entry)
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
     }
 
     fun deleteSet(setId: Long) {
@@ -861,7 +910,7 @@ class LearningDatabase(context: Context) :
 
     private companion object {
         const val DATABASE_NAME = "card_learning.db"
-        const val DATABASE_VERSION = 13
+        const val DATABASE_VERSION = 14
         const val TIMER_ROW_ID = 1
         const val PRACTICE_SETTINGS_ROW_ID = 1
     }
